@@ -1,0 +1,838 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace SanguoPlugin
+{
+    internal static class Program
+    {
+        private const string SingleInstanceMutexName = @"Local\SanguoPluginWindows_SingleInstance";
+        private static readonly uint WakeMessageId = NativeMethods.RegisterWindowMessage("SanguoPluginWindows_WakeSettings");
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
+            NativeMethods.TryEnablePerMonitorDpi();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            bool selfTest = false;
+            bool forceShow = false;
+            string androidRewriterPath = null;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase))
+                {
+                    selfTest = true;
+                }
+                else if (string.Equals(a, "--show", StringComparison.OrdinalIgnoreCase))
+                {
+                    forceShow = true;
+                }
+                else if (string.Equals(a, "--android-rewriter", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    androidRewriterPath = args[++i];
+                }
+            }
+
+            if (selfTest)
+            {
+                return RunSelfTests(androidRewriterPath);
+            }
+
+            bool createdNew;
+            using (Mutex mutex = new Mutex(true, SingleInstanceMutexName, out createdNew))
+            {
+                if (!createdNew)
+                {
+                    NativeMethods.PostMessage(NativeMethods.HWND_BROADCAST, WakeMessageId, IntPtr.Zero, IntPtr.Zero);
+                    return 0;
+                }
+
+                using (SanguoAppContext ctx = new SanguoAppContext(WakeMessageId, forceShow))
+                {
+                    Application.Run(ctx);
+                }
+            }
+            return 0;
+        }
+
+        private static int RunSelfTests(string androidRewriterPath)
+        {
+            List<string> failures = new List<string>();
+            int passed = 0;
+            StringBuilder report = new StringBuilder();
+
+            Action<string, Action> test = delegate(string name, Action body)
+            {
+                try
+                {
+                    body();
+                    passed++;
+                    report.AppendLine("[PASS] " + name);
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(name + ": " + ex.Message);
+                    report.AppendLine("[FAIL] " + name + " -> " + ex.GetType().Name + ": " + ex.Message);
+                }
+            };
+
+            test("EffectiveModel parity (Endpoint.kt)", delegate
+            {
+                AssertEq("deepseek-flash", AppConfig.EffectiveModel("https://api.deepseek.com/chat/completions", ""), "official empty");
+                AssertEq("deepseek-flash", AppConfig.EffectiveModel("https://api.deepseek.com/chat/completions", "deepseek-chat"), "official legacy");
+                AssertEq("deepseek-flash", AppConfig.EffectiveModel("https://api.deepseek.com/v1/chat/completions/", "deepseek-chat"), "official v1 legacy");
+                AssertEq("deepseek-reasoner", AppConfig.EffectiveModel("https://api.deepseek.com/chat/completions", "deepseek-reasoner"), "official custom");
+                AssertEq("deepseek-chat", AppConfig.EffectiveModel("https://example.com/v1/chat/completions", ""), "other empty");
+                AssertEq("deepseek-chat", AppConfig.EffectiveModel("https://example.com/v1/chat/completions", "deepseek-chat"), "other keeps legacy");
+                AssertEq("Qwen/Qwen2.5-72B", AppConfig.EffectiveModel("https://api.siliconflow.cn/v1/chat/completions", "Qwen/Qwen2.5-72B"), "siliconflow");
+            });
+
+            test("AppConfig SaveTo/LoadFrom round-trip", delegate
+            {
+                string tmpDir = Path.Combine(Path.GetTempPath(), "sanguo-cfg-test-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    string cfgFile = Path.Combine(tmpDir, "config.json");
+                    AppConfig c = new AppConfig();
+                    c.ApiUrl = "https://api.deepseek.com/chat/completions";
+                    c.ApiKey = "mock-placeholder-key";
+                    c.Model = "deepseek-chat";
+                    c.HotkeyModifiers = NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT;
+                    c.HotkeyKey = (int)Keys.S;
+                    c.AnchorMode = "Pinned";
+                    c.PinnedX = 320;
+                    c.PinnedY = 480;
+                    c.SaveTo(cfgFile);
+
+                    AppConfig loaded = AppConfig.LoadFrom(cfgFile);
+                    AssertEq("deepseek-flash", loaded.Model, "normalized model");
+                    AssertEq("mock-placeholder-key", loaded.ApiKey, "key roundtrip");
+                    AssertEq("Pinned", loaded.AnchorMode, "anchor mode");
+                    AssertEq(320, loaded.PinnedX, "pinned x");
+                    AssertEq("Alt + Shift + S", AppConfig.FormatHotkey(loaded.HotkeyModifiers, loaded.HotkeyKey), "hotkey format");
+                }
+                finally
+                {
+                    try
+                    {
+                        if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+                    }
+                    catch
+                    {
+                    }
+                }
+            });
+
+            test("CleanOutput edge cases (SanguoRewriter.kt)", delegate
+            {
+                AssertEq("甚善！ 此事某已尽数知晓！", SanguoRewriter.CleanOutput("<改写>**改写：“甚善！  此事某已尽数知晓！”**</改写>\n第二行忽略"), "tags + md + prefix + quotes + multiline");
+                AssertEq("贤弟！今宵戌时，可愿随某围炉沸鼎，痛饮一番？", SanguoRewriter.CleanOutput("-> 「`贤弟！今宵戌时，可愿随某围炉沸鼎，痛饮一番？`」"), "arrow + corner quotes + backticks");
+                AssertEq("足下何故迟迟未至？", SanguoRewriter.CleanOutput("<原文>足下何故迟迟未至？</原文>"), "orig tags");
+                AssertEq("万望海涵！", SanguoRewriter.CleanOutput("台词: \"万望海涵！\""), "taici prefix + ascii quotes");
+                bool threw = false;
+                try { SanguoRewriter.CleanOutput("  **``**  "); } catch (InvalidOperationException) { threw = true; }
+                AssertTrue(threw, "empty cleaned output should throw");
+            });
+
+            if (!string.IsNullOrEmpty(androidRewriterPath))
+            {
+                test("SYSTEM_PROMPT verbatim parity with Android v2.7", delegate
+                {
+                    if (!File.Exists(androidRewriterPath))
+                    {
+                        throw new FileNotFoundException("Android SanguoRewriter.kt not found", androidRewriterPath);
+                    }
+                    string kt = File.ReadAllText(androidRewriterPath, Encoding.UTF8);
+                    Match m = Regex.Match(kt, "SYSTEM_PROMPT\\s*=\\s*\"\"\"\\r?\\n(.*?)\\r?\\n\\s*\"\"\"\\.trimIndent\\(\\)", RegexOptions.Singleline);
+                    AssertTrue(m.Success, "Could not parse SYSTEM_PROMPT from Kotlin file");
+                    string[] ktLines = m.Groups[1].Value.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
+                    int minIndent = int.MaxValue;
+                    for (int i = 0; i < ktLines.Length; i++)
+                    {
+                        if (ktLines[i].Trim().Length == 0) continue;
+                        int sp = 0;
+                        while (sp < ktLines[i].Length && ktLines[i][sp] == ' ') sp++;
+                        if (sp < minIndent) minIndent = sp;
+                    }
+                    if (minIndent == int.MaxValue) minIndent = 0;
+                    for (int i = 0; i < ktLines.Length; i++)
+                    {
+                        if (ktLines[i].Length >= minIndent) ktLines[i] = ktLines[i].Substring(minIndent);
+                        else ktLines[i] = string.Empty;
+                    }
+                    string expected = string.Join("\n", ktLines);
+                    AssertEq(expected, SanguoRewriter.SystemPrompt, "SYSTEM_PROMPT differs from Android v2.7");
+                });
+            }
+
+            test("Local HTTP loopback end-to-end rewrite + HTTP error parsing", delegate
+            {
+                System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                string prefix = "http://127.0.0.1:" + port + "/";
+
+                string capturedAuth = string.Empty;
+                string capturedBody = string.Empty;
+                int nextStatus = 200;
+                string nextReason = "OK";
+                string nextResp = "{\"choices\":[{\"message\":{\"content\":\"改写：“贤弟！今宵戌时，可愿随某围炉沸鼎，痛饮一番？”\"}}]}";
+
+                CancellationTokenSource serverCts = new CancellationTokenSource();
+                Task serverTask = Task.Run(async delegate
+                {
+                    while (!serverCts.IsCancellationRequested)
+                    {
+                        System.Net.Sockets.TcpClient client;
+                        try
+                        {
+                            client = await listener.AcceptTcpClientAsync();
+                        }
+                        catch
+                        {
+                            break;
+                        }
+                        using (client)
+                        using (System.Net.Sockets.NetworkStream ns = client.GetStream())
+                        {
+                            MemoryStream headerBuf = new MemoryStream();
+                            byte[] one = new byte[1];
+                            int matched = 0;
+                            while (await ns.ReadAsync(one, 0, 1) == 1)
+                            {
+                                headerBuf.WriteByte(one[0]);
+                                byte b = one[0];
+                                if ((matched == 0 || matched == 2) && b == '\r') matched++;
+                                else if ((matched == 1 || matched == 3) && b == '\n') matched++;
+                                else matched = (b == '\r') ? 1 : 0;
+                                if (matched == 4) break;
+                            }
+                            string headersText = Encoding.ASCII.GetString(headerBuf.ToArray());
+                            int contentLength = 0;
+                            capturedAuth = string.Empty;
+                            string[] headerLines = headersText.Split(new string[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
+                            for (int i = 1; i < headerLines.Length; i++)
+                            {
+                                string line = headerLines[i];
+                                int colon = line.IndexOf(':');
+                                if (colon <= 0) continue;
+                                string hname = line.Substring(0, colon).Trim();
+                                string hval = line.Substring(colon + 1).Trim();
+                                if (string.Equals(hname, "Authorization", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    capturedAuth = hval;
+                                }
+                                else if (string.Equals(hname, "Content-Length", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    int.TryParse(hval, out contentLength);
+                                }
+                            }
+                            byte[] reqBytes = new byte[contentLength];
+                            int totalRead = 0;
+                            while (totalRead < contentLength)
+                            {
+                                int n = await ns.ReadAsync(reqBytes, totalRead, contentLength - totalRead);
+                                if (n <= 0) break;
+                                totalRead += n;
+                            }
+                            capturedBody = Encoding.UTF8.GetString(reqBytes, 0, totalRead);
+
+                            byte[] outBytes = Encoding.UTF8.GetBytes(nextResp);
+                            string respHeader = string.Format(
+                                "HTTP/1.1 {0} {1}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {2}\r\nConnection: close\r\n\r\n",
+                                nextStatus, nextReason, outBytes.Length);
+                            byte[] respHeaderBytes = Encoding.ASCII.GetBytes(respHeader);
+                            await ns.WriteAsync(respHeaderBytes, 0, respHeaderBytes.Length);
+                            await ns.WriteAsync(outBytes, 0, outBytes.Length);
+                            await ns.FlushAsync();
+                        }
+                    }
+                });
+
+                try
+                {
+                    AppConfig cfg = new AppConfig();
+                    cfg.ApiUrl = prefix + "chat/completions";
+                    cfg.ApiKey = "mock-unit-test-key";
+                    cfg.Model = "mock-model";
+
+                    string okResult = SanguoRewriter.RewriteAsync(cfg, "哥们，晚上7点一起吃火锅吗", CancellationToken.None).GetAwaiter().GetResult();
+                    AssertEq("贤弟！今宵戌时，可愿随某围炉沸鼎，痛饮一番？", okResult, "rewritten output");
+                    AssertEq("Bearer mock-unit-test-key", capturedAuth, "auth header");
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    Dictionary<string, object> reqJson = ser.Deserialize<Dictionary<string, object>>(capturedBody);
+                    AssertEq("mock-model", reqJson["model"].ToString(), "model field");
+                    AssertTrue(!reqJson.ContainsKey("thinking"), "non-deepseek host should not send thinking param");
+                    System.Collections.ArrayList msgs = reqJson["messages"] as System.Collections.ArrayList;
+                    Dictionary<string, object> userMsg = msgs != null && msgs.Count >= 2 ? msgs[1] as Dictionary<string, object> : null;
+                    string userContent = userMsg != null && userMsg.ContainsKey("content") ? userMsg["content"].ToString() : string.Empty;
+                    AssertTrue(userContent.Contains("<原文>\n哥们，晚上7点一起吃火锅吗\n</原文>"), "user prompt wrapping");
+
+                    nextStatus = 401;
+                    nextReason = "Unauthorized";
+                    nextResp = "{\"error\":{\"message\":\"Invalid API key\"}}";
+                    string err401 = string.Empty;
+                    try { SanguoRewriter.RewriteAsync(cfg, "测试", CancellationToken.None).GetAwaiter().GetResult(); }
+                    catch (Exception ex) { err401 = ex.Message; }
+                    AssertEq("HTTP 401：Invalid API key", err401, "401 error parsing");
+
+                    nextStatus = 500;
+                    nextReason = "Internal Server Error";
+                    nextResp = "upstream   gateway   exploded";
+                    string err500 = string.Empty;
+                    try { SanguoRewriter.RewriteAsync(cfg, "测试", CancellationToken.None).GetAwaiter().GetResult(); }
+                    catch (Exception ex) { err500 = ex.Message; }
+                    AssertEq("HTTP 500：upstream gateway exploded", err500, "500 plain text parsing");
+                }
+                finally
+                {
+                    serverCts.Cancel();
+                    listener.Stop();
+                    try { serverTask.Wait(300); } catch { }
+                    serverCts.Dispose();
+                }
+            });
+
+            test("NativeMethods.INPUT union size check", delegate
+            {
+                int sz = Marshal.SizeOf(typeof(NativeMethods.INPUT));
+                int expected = IntPtr.Size == 8 ? 40 : 28;
+                AssertEq(expected, sz, "INPUT struct size must match Win32 ABI");
+            });
+
+            test("FloatingButtonForm non-activating styles & WM_MOUSEACTIVATE", delegate
+            {
+                using (FloatingButtonForm btn = new FloatingButtonForm())
+                {
+                    System.Reflection.PropertyInfo pi = typeof(FloatingButtonForm).GetProperty("CreateParams", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    CreateParams cp = (CreateParams)pi.GetValue(btn, null);
+                    int exStyle = cp.ExStyle;
+                    AssertTrue((exStyle & NativeMethods.WS_EX_NOACTIVATE) != 0, "WS_EX_NOACTIVATE missing");
+                    AssertTrue((exStyle & NativeMethods.WS_EX_TOPMOST) != 0, "WS_EX_TOPMOST missing");
+                    AssertTrue((exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0, "WS_EX_TOOLWINDOW missing");
+
+                    System.Reflection.MethodInfo mi = typeof(FloatingButtonForm).GetMethod("WndProc", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    Message m = Message.Create(IntPtr.Zero, NativeMethods.WM_MOUSEACTIVATE, IntPtr.Zero, IntPtr.Zero);
+                    object[] argsArr = new object[] { m };
+                    mi.Invoke(btn, argsArr);
+                    Message resMsg = (Message)argsArr[0];
+                    AssertEq(NativeMethods.MA_NOACTIVATE, resMsg.Result.ToInt32(), "WM_MOUSEACTIVATE must return MA_NOACTIVATE");
+                }
+            });
+
+            test("SettingsForm headless construction", delegate
+            {
+                AppConfig cfg = new AppConfig();
+                using (SettingsForm form = new SettingsForm(cfg, null, null))
+                {
+                    AssertTrue(form.DraftTextBox != null, "draft textbox missing");
+                    AssertTrue(form.Text.Contains("v" + AppConfig.AppVersion), "version in title");
+                }
+            });
+
+            report.AppendLine(string.Format("Summary: {0} passed, {1} failed", passed, failures.Count));
+            try
+            {
+                using (Stream stdout = Console.OpenStandardOutput())
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(report.ToString());
+                    stdout.Write(bytes, 0, bytes.Length);
+                    stdout.Flush();
+                }
+            }
+            catch
+            {
+                Console.Write(report.ToString());
+            }
+            return failures.Count == 0 ? 0 : 1;
+        }
+
+        private static void AssertEq<T>(T expected, T actual, string label)
+        {
+            if (!EqualityComparer<T>.Default.Equals(expected, actual))
+            {
+                throw new Exception(label + " (expected: <" + expected + ">, actual: <" + actual + ">)");
+            }
+        }
+
+        private static void AssertTrue(bool cond, string label)
+        {
+            if (!cond) throw new Exception(label);
+        }
+    }
+
+    internal sealed class MessageHostWindow : NativeWindow, IDisposable
+    {
+        private readonly uint _wakeMsg;
+        public event EventHandler HotkeyPressed;
+        public event EventHandler WakeRequested;
+
+        public MessageHostWindow(uint wakeMsg)
+        {
+            _wakeMsg = wakeMsg;
+            CreateParams cp = new CreateParams();
+            CreateHandle(cp);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == NativeMethods.WM_HOTKEY)
+            {
+                EventHandler hdl = HotkeyPressed;
+                if (hdl != null) hdl(this, EventArgs.Empty);
+                return;
+            }
+            if (_wakeMsg != 0 && (uint)m.Msg == _wakeMsg)
+            {
+                EventHandler hdl = WakeRequested;
+                if (hdl != null) hdl(this, EventArgs.Empty);
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        public void Dispose()
+        {
+            DestroyHandle();
+        }
+    }
+
+    internal sealed class SanguoAppContext : ApplicationContext
+    {
+        private const int HotkeyId = 1001;
+
+        private readonly AppConfig _config;
+        private readonly Icon _appIcon;
+        private readonly MessageHostWindow _msgWindow;
+        private readonly NotifyIcon _tray;
+        private readonly ToolStripMenuItem _floatToggleItem;
+        private readonly FloatingButtonForm _floatingBtn;
+        private readonly ToastForm _toast;
+        private readonly EditorTracker _tracker;
+        private readonly SettingsForm _settingsForm;
+
+        private TrackedTarget _currentTarget;
+        private CancellationTokenSource _activeCts;
+        private bool _hotkeyRegistered;
+        private bool _disposed;
+
+        public SanguoAppContext(uint wakeMsg, bool forceShow)
+        {
+            _config = AppConfig.Load();
+            _appIcon = LoadAppIcon();
+
+            _msgWindow = new MessageHostWindow(wakeMsg);
+            _msgWindow.HotkeyPressed += delegate { TriggerRewriteOrCancel(); };
+            _msgWindow.WakeRequested += delegate { ShowSettingsWindow(); };
+
+            _floatingBtn = new FloatingButtonForm();
+            _floatingBtn.SetAnchorModeLabel(string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase));
+            _floatingBtn.RewriteOrCancelRequested += delegate { TriggerRewriteOrCancel(); };
+            _floatingBtn.OpenSettingsRequested += delegate { ShowSettingsWindow(); };
+            _floatingBtn.ToggleAnchorModeRequested += delegate { ToggleAnchorMode(); };
+            _floatingBtn.HideFloatingRequested += delegate
+            {
+                _config.ShowFloatingButton = false;
+                _config.Save();
+                SyncRuntimeState();
+                ShowToast("已隐藏悬浮钮（可从托盘或热键继续使用）");
+            };
+            _floatingBtn.ExitRequested += delegate { ExitApp(); };
+            _floatingBtn.PositionDragged += OnFloatingPositionDragged;
+
+            _toast = new ToastForm();
+
+            _settingsForm = new SettingsForm(_config, _appIcon, delegate
+            {
+                SyncRuntimeState();
+            });
+
+            _floatToggleItem = new ToolStripMenuItem("显示悬浮钮");
+            _floatToggleItem.Click += delegate
+            {
+                _config.ShowFloatingButton = !_config.ShowFloatingButton;
+                _config.Save();
+                SyncRuntimeState();
+            };
+
+            ContextMenuStrip trayMenu = new ContextMenuStrip();
+            ToolStripMenuItem openItem = new ToolStripMenuItem("打开配置与测试");
+            openItem.Font = new Font(openItem.Font, FontStyle.Bold);
+            openItem.Click += delegate { ShowSettingsWindow(); };
+
+            ToolStripMenuItem triggerItem = new ToolStripMenuItem("立即改写当前输入框");
+            triggerItem.Click += delegate { TriggerRewriteOrCancel(); };
+
+            ToolStripMenuItem modeItem = new ToolStripMenuItem("切换跟随 / 固定位置");
+            modeItem.Click += delegate { ToggleAnchorMode(); };
+
+            ToolStripMenuItem exitItem = new ToolStripMenuItem("退出");
+            exitItem.Click += delegate { ExitApp(); };
+
+            trayMenu.Items.Add(openItem);
+            trayMenu.Items.Add(triggerItem);
+            trayMenu.Items.Add(_floatToggleItem);
+            trayMenu.Items.Add(modeItem);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(exitItem);
+
+            _tray = new NotifyIcon();
+            _tray.Icon = _appIcon ?? SystemIcons.Application;
+            _tray.Text = "三国台词插件 v" + AppConfig.AppVersion;
+            _tray.ContextMenuStrip = trayMenu;
+            _tray.Visible = true;
+            _tray.DoubleClick += delegate { ShowSettingsWindow(); };
+
+            _tracker = new EditorTracker();
+            _tracker.TargetChanged += OnTargetChanged;
+
+            SyncRuntimeState();
+            _tracker.Start();
+
+            if (forceShow || string.IsNullOrEmpty(_config.ApiKey))
+            {
+                ShowSettingsWindow();
+            }
+        }
+
+        private static Icon LoadAppIcon()
+        {
+            try
+            {
+                return Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private void UpdateOwnHandles()
+        {
+            IntPtr floatH = _floatingBtn.IsHandleCreated ? _floatingBtn.Handle : IntPtr.Zero;
+            IntPtr toastH = _toast.IsHandleCreated ? _toast.Handle : IntPtr.Zero;
+            IntPtr settingsH = _settingsForm.IsHandleCreated ? _settingsForm.Handle : IntPtr.Zero;
+            IntPtr draftH = (_settingsForm.DraftTextBox != null && _settingsForm.DraftTextBox.IsHandleCreated)
+                ? _settingsForm.DraftTextBox.Handle
+                : IntPtr.Zero;
+            _tracker.SetOwnHandles(floatH, toastH, settingsH, draftH);
+        }
+
+        private void SyncRuntimeState()
+        {
+            _floatToggleItem.Checked = _config.ShowFloatingButton;
+            bool isPinned = string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase);
+            _floatingBtn.SetAnchorModeLabel(isPinned);
+            _tracker.Enabled = _config.ShowFloatingButton;
+
+            if (!_config.ShowFloatingButton)
+            {
+                _floatingBtn.HideQuietly();
+            }
+            else if (isPinned && _config.PinnedX >= 0 && _config.PinnedY >= 0)
+            {
+                _floatingBtn.ShowAtClamped(_config.PinnedX, _config.PinnedY, Rectangle.Empty);
+            }
+
+            RegisterOrUnregisterHotkey();
+            UpdateOwnHandles();
+        }
+
+        private void RegisterOrUnregisterHotkey()
+        {
+            if (_hotkeyRegistered)
+            {
+                NativeMethods.UnregisterHotKey(_msgWindow.Handle, HotkeyId);
+                _hotkeyRegistered = false;
+            }
+            if (_config.HotkeyEnabled && _config.HotkeyKey > 0)
+            {
+                int mods = _config.HotkeyModifiers | NativeMethods.MOD_NOREPEAT;
+                bool ok = NativeMethods.RegisterHotKey(_msgWindow.Handle, HotkeyId, mods, (uint)_config.HotkeyKey);
+                _hotkeyRegistered = ok;
+                if (!ok)
+                {
+                    ShowToast("热键 " + AppConfig.FormatHotkey(_config.HotkeyModifiers, _config.HotkeyKey) + " 已被占用，请在设置中更换");
+                }
+            }
+        }
+
+        private void ToggleAnchorMode()
+        {
+            bool nowPinned = !string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase);
+            _config.AnchorMode = nowPinned ? "Pinned" : "FollowInput";
+            if (nowPinned && _floatingBtn.Visible)
+            {
+                _config.PinnedX = _floatingBtn.Left;
+                _config.PinnedY = _floatingBtn.Top;
+            }
+            _config.Save();
+            SyncRuntimeState();
+            ShowToast(nowPinned ? "已切换为固定位置" : "已切换为智能跟随输入框");
+        }
+
+        private void OnFloatingPositionDragged(int xOrDx, int yOrDy, bool relativeToAnchor)
+        {
+            if (string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase))
+            {
+                _config.PinnedX = _floatingBtn.Left;
+                _config.PinnedY = _floatingBtn.Top;
+            }
+            else if (relativeToAnchor)
+            {
+                _config.FollowOffsetX = xOrDx;
+                _config.FollowOffsetY = yOrDy;
+            }
+            _config.Save();
+        }
+
+        private void OnTargetChanged(TrackedTarget target)
+        {
+            if (_disposed || _settingsForm.IsDisposed) return;
+            try
+            {
+                _msgWindowHandleInvoke(delegate
+                {
+                    if (_disposed) return;
+                    _currentTarget = target;
+                    UpdateOwnHandles();
+
+                    if (!_config.ShowFloatingButton)
+                    {
+                        _floatingBtn.HideQuietly();
+                        return;
+                    }
+
+                    bool isPinned = string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase);
+                    if (isPinned)
+                    {
+                        Rectangle work = Screen.PrimaryScreen.WorkingArea;
+                        int px = _config.PinnedX >= 0 ? _config.PinnedX : (work.Right - _floatingBtn.Width - 28);
+                        int py = _config.PinnedY >= 0 ? _config.PinnedY : (work.Bottom - _floatingBtn.Height - 96);
+                        _floatingBtn.ShowAtClamped(px, py, Rectangle.Empty);
+                        return;
+                    }
+
+                    if (target != null && target.Visible && !target.AnchorRect.IsEmpty)
+                    {
+                        int x = target.AnchorRect.Left + _config.FollowOffsetX;
+                        int y = target.AnchorRect.Top + _config.FollowOffsetY;
+                        _floatingBtn.ShowAtClamped(x, y, target.AnchorRect);
+                    }
+                    else if (!_floatingBtn.IsBusy)
+                    {
+                        _floatingBtn.HideQuietly();
+                    }
+                });
+            }
+            catch
+            {
+            }
+        }
+
+        private void _msgWindowHandleInvoke(Action action)
+        {
+            if (_settingsForm != null && _settingsForm.IsHandleCreated && _settingsForm.InvokeRequired)
+            {
+                _settingsForm.BeginInvoke(action);
+            }
+            else if (_floatingBtn != null && _floatingBtn.IsHandleCreated && _floatingBtn.InvokeRequired)
+            {
+                _floatingBtn.BeginInvoke(action);
+            }
+            else
+            {
+                action();
+            }
+        }
+
+        private void ShowSettingsWindow()
+        {
+            if (_settingsForm.IsDisposed) return;
+            _settingsForm.LoadConfigIntoUi();
+            if (!_settingsForm.Visible)
+            {
+                _settingsForm.Show();
+            }
+            if (_settingsForm.WindowState == FormWindowState.Minimized)
+            {
+                _settingsForm.WindowState = FormWindowState.Normal;
+            }
+            _settingsForm.Activate();
+            UpdateOwnHandles();
+        }
+
+        private void ShowToast(string message)
+        {
+            Action showAction = delegate
+            {
+                if (_disposed) return;
+                Point pt = _floatingBtn.Visible
+                    ? new Point(_floatingBtn.Left, _floatingBtn.Top)
+                    : new Point(0, 0);
+                _toast.ShowMessage(message, pt);
+            };
+            _msgWindowHandleInvoke(showAction);
+        }
+
+        private async void TriggerRewriteOrCancel()
+        {
+            if (_activeCts != null)
+            {
+                _activeCts.Cancel();
+                ShowToast("已取消本次改写");
+                return;
+            }
+
+            if (string.IsNullOrEmpty(_config.ApiKey))
+            {
+                ShowToast("请先填写并保存 API Key");
+                ShowSettingsWindow();
+                return;
+            }
+
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            if (fg == IntPtr.Zero)
+            {
+                return;
+            }
+
+            // Fast path: inside our own SettingsForm draft box.
+            if (_settingsForm.Visible && _settingsForm.IsHandleCreated && fg == _settingsForm.Handle
+                && _settingsForm.DraftTextBox.Focused)
+            {
+                await RewriteOwnDraftBoxAsync();
+                return;
+            }
+
+            if (_currentTarget != null && _currentTarget.IsOwnDraftBox && _settingsForm.DraftTextBox.Focused)
+            {
+                await RewriteOwnDraftBoxAsync();
+                return;
+            }
+
+            _activeCts = new CancellationTokenSource();
+            _tracker.Paused = true;
+            _floatingBtn.IsBusy = true;
+
+            try
+            {
+                Control staOwner = _floatingBtn.IsHandleCreated ? (Control)_floatingBtn : (Control)_settingsForm;
+                await TextReplacer.ExecuteUniversalReplaceAsync(
+                    fg,
+                    _config,
+                    staOwner,
+                    _activeCts.Token,
+                    delegate(string msg) { ShowToast(msg); });
+            }
+            catch (OperationCanceledException)
+            {
+                ShowToast("已取消本次改写");
+            }
+            catch (Exception ex)
+            {
+                ShowToast("改写失败：" + ex.Message);
+            }
+            finally
+            {
+                if (_activeCts != null)
+                {
+                    _activeCts.Dispose();
+                    _activeCts = null;
+                }
+                _floatingBtn.IsBusy = false;
+                _tracker.Paused = false;
+            }
+        }
+
+        private async Task RewriteOwnDraftBoxAsync()
+        {
+            TextBox tb = _settingsForm.DraftTextBox;
+            bool hasSel = tb.SelectionLength > 0;
+            string draft = hasSel ? tb.SelectedText : tb.Text;
+            string trimmed = (draft ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                ShowToast("当前输入框为空");
+                return;
+            }
+
+            _activeCts = new CancellationTokenSource();
+            _tracker.Paused = true;
+            _floatingBtn.IsBusy = true;
+            try
+            {
+                string rewritten = await SanguoRewriter.RewriteAsync(_config, trimmed, _activeCts.Token);
+                if (hasSel)
+                {
+                    tb.SelectedText = rewritten;
+                }
+                else
+                {
+                    tb.Text = rewritten;
+                    tb.SelectionStart = tb.Text.Length;
+                }
+                ShowToast("已替换为老三国台词（未发送）");
+            }
+            catch (OperationCanceledException)
+            {
+                ShowToast("已取消本次改写");
+            }
+            catch (Exception ex)
+            {
+                ShowToast("改写失败：" + ex.Message);
+            }
+            finally
+            {
+                if (_activeCts != null)
+                {
+                    _activeCts.Dispose();
+                    _activeCts = null;
+                }
+                _floatingBtn.IsBusy = false;
+                _tracker.Paused = false;
+            }
+        }
+
+        private void ExitApp()
+        {
+            _disposed = true;
+            if (_activeCts != null)
+            {
+                _activeCts.Cancel();
+                _activeCts.Dispose();
+                _activeCts = null;
+            }
+            if (_hotkeyRegistered)
+            {
+                NativeMethods.UnregisterHotKey(_msgWindow.Handle, HotkeyId);
+                _hotkeyRegistered = false;
+            }
+            _tracker.Stop();
+            _tracker.Dispose();
+            _tray.Visible = false;
+            _tray.Dispose();
+            _floatingBtn.Dispose();
+            _toast.Dispose();
+            _settingsForm.AllowClose = true;
+            _settingsForm.Close();
+            _settingsForm.Dispose();
+            _msgWindow.Dispose();
+            ExitThread();
+        }
+    }
+}

@@ -1,0 +1,8 @@
+output/
+*.config.json
+*.user
+*.log
+*.pdb
+.test-tmp/
+Thumbs.db
+.DS_Store
