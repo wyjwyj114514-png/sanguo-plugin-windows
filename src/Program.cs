@@ -374,6 +374,35 @@ namespace SanguoPlugin
                 }
             });
 
+            test("EditorTracker IsValidScreenRect filters minimized/off-screen rects", delegate
+            {
+                AssertTrue(!EditorTracker.IsValidScreenRect(Rectangle.Empty), "empty rect rejected");
+                AssertTrue(!EditorTracker.IsValidScreenRect(new Rectangle(-32000, -32000, 160, 28)), "minimized rect rejected");
+                AssertTrue(!EditorTracker.IsValidScreenRect(new Rectangle(100, 100, 0, 20)), "zero-width rect rejected");
+                AssertTrue(EditorTracker.IsValidScreenRect(new Rectangle(406, 819, 836, 149)), "QQNT ProseMirror rect accepted");
+            });
+
+            test("EditorTracker ComputeChatFallbackAnchor handles QQNT & WeChat", delegate
+            {
+                Rectangle qqWin = new Rectangle(0, 0, 1247, 1047);
+                Rectangle qqAnchor = EditorTracker.ComputeChatFallbackAnchor(qqWin);
+                AssertTrue(!qqAnchor.IsEmpty, "QQNT fallback non-empty");
+                AssertTrue(qqAnchor.Left > 600 && qqAnchor.Top > 700, "QQNT anchor inside bottom-right input region");
+
+                Rectangle wxWin = new Rectangle(1367, 323, 1051, 947);
+                Rectangle wxAnchor = EditorTracker.ComputeChatFallbackAnchor(wxWin);
+                AssertTrue(!wxAnchor.IsEmpty && wxAnchor.Left > wxWin.Left + 500, "WeChat fallback valid");
+
+                AssertTrue(EditorTracker.ComputeChatFallbackAnchor(new Rectangle(-32000, -32000, 160, 28)).IsEmpty, "minimized chat window empty");
+                AssertTrue(EditorTracker.ComputeChatFallbackAnchor(new Rectangle(0, 0, 400, 300)).IsEmpty, "small dialog empty");
+            });
+
+            test("EditorTracker IsTextPatternEditable null-safety", delegate
+            {
+                AssertTrue(!EditorTracker.IsTextPatternEditable(null), "null TextPattern returns false");
+                AssertTrue(EditorTracker.GetTextPatternCaretRect(null).IsEmpty, "null TextPattern caret empty");
+            });
+
             test("FloatingButtonForm non-activating styles & WM_MOUSEACTIVATE", delegate
             {
                 using (FloatingButtonForm btn = new FloatingButtonForm())

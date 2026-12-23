@@ -135,6 +135,18 @@ namespace SanguoPlugin
                     mode = "all";
                     DiagLog.Write(string.Format("read selChanged={0} allChanged={1} len={2}",
                         selChanged ? "1" : "0", allChanged ? "1" : "0", (captured ?? string.Empty).Length));
+
+                    // UIA TextPattern fallback for ProseMirror / contenteditable if Ctrl+C missed.
+                    if (string.IsNullOrEmpty(captured))
+                    {
+                        string tpText = EditorTracker.GetFocusedEditableTextFallback(MaxDraftLength + 1);
+                        if (!string.IsNullOrEmpty(tpText))
+                        {
+                            captured = tpText;
+                            mode = "all";
+                            DiagLog.Write("read uia-textpat fallback len=" + tpText.Length);
+                        }
+                    }
                 }
             }
             catch (Exception ex)
@@ -191,9 +203,15 @@ namespace SanguoPlugin
                     }).ConfigureAwait(false);
 
                     // Paste rewritten text only on worker thread. Never send Enter.
+                    // For whole-box mode, re-select right before Ctrl+V so ProseMirror/Electron won't duplicate text.
                     await Task.Run(delegate
                     {
                         Thread.Sleep(35);
+                        if (string.Equals(mode, "all", StringComparison.Ordinal))
+                        {
+                            SendCtrlChord(NativeMethods.VK_A);
+                            Thread.Sleep(40);
+                        }
                         SendCtrlChord(NativeMethods.VK_V);
                         Thread.Sleep(320);
                     }).ConfigureAwait(false);

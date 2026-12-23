@@ -173,7 +173,7 @@ namespace SanguoPlugin
                     Height,
                     NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
             }
-            else if (Left != clamped.X || Top != clamped.Y)
+            else if (Math.Abs(Left - clamped.X) >= 4 || Math.Abs(Top - clamped.Y) >= 4)
             {
                 NativeMethods.SetWindowPos(
                     Handle,
