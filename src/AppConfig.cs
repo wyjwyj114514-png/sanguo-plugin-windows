@@ -11,7 +11,7 @@ namespace SanguoPlugin
     {
         public const string DefaultApiUrl = "https://api.deepseek.com/chat/completions";
         public const string DefaultModel = "deepseek-flash";
-        public const string AppVersion = "1.0";
+        public const string AppVersion = "1.1";
         public const string AutoStartValueName = "SanguoPluginWindows";
 
         public string ApiUrl { get; set; }
@@ -268,6 +268,52 @@ namespace SanguoPlugin
                 }
             }
             return sb.ToString();
+        }
+    }
+
+    internal static class DiagLog
+    {
+        private static readonly object Sync = new object();
+        private const long MaxBytes = 64 * 1024;
+        public static volatile bool Enabled = true;
+
+        public static string GetLogPath()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(appData, "SanguoPlugin", "debug.log");
+        }
+
+        // Write non-sensitive diagnostic events only. Never log API keys or user text.
+        public static void Write(string message)
+        {
+            if (!Enabled || string.IsNullOrEmpty(message)) return;
+            try
+            {
+                lock (Sync)
+                {
+                    string path = GetLogPath();
+                    string dir = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+                    if (File.Exists(path))
+                    {
+                        FileInfo fi = new FileInfo(path);
+                        if (fi.Length > MaxBytes)
+                        {
+                            string oldPath = path + ".old";
+                            if (File.Exists(oldPath)) File.Delete(oldPath);
+                            File.Move(path, oldPath);
+                        }
+                    }
+                    string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " | " + message + Environment.NewLine;
+                    File.AppendAllText(path, line, new UTF8Encoding(false));
+                }
+            }
+            catch
+            {
+            }
         }
     }
 }

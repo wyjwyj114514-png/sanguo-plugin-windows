@@ -71,6 +71,7 @@ namespace SanguoPlugin
 
         private static int RunSelfTests(string androidRewriterPath)
         {
+            DiagLog.Enabled = false;
             List<string> failures = new List<string>();
             int passed = 0;
             StringBuilder report = new StringBuilder();
@@ -314,6 +315,65 @@ namespace SanguoPlugin
                 AssertEq(expected, sz, "INPUT struct size must match Win32 ABI");
             });
 
+            test("TextReplacer.CreateKeyInput hardware scan codes", delegate
+            {
+                ushort[] keys = new ushort[] { NativeMethods.VK_LCONTROL, NativeMethods.VK_A, NativeMethods.VK_C, NativeMethods.VK_V };
+                for (int i = 0; i < keys.Length; i++)
+                {
+                    NativeMethods.INPUT inp = TextReplacer.CreateKeyInput(keys[i], false);
+                    AssertTrue(inp.U.ki.wScan != 0, "Expected non-zero wScan for vk=0x" + keys[i].ToString("X"));
+                    AssertEq(keys[i], inp.U.ki.wVk, "wVk mismatch");
+                }
+            });
+
+            test("EditorTracker WeChat 4.x fallback anchor", delegate
+            {
+                Rectangle wxWin = new Rectangle(1367, 323, 1051, 947);
+                Rectangle anchor = EditorTracker.ComputeWeChatFallbackAnchor(wxWin);
+                AssertTrue(!anchor.IsEmpty, "anchor should not be empty for main WeChat window");
+                AssertTrue(anchor.Left > wxWin.Left + wxWin.Width / 2, "anchor should sit in right chat panel");
+                AssertTrue(anchor.Top > wxWin.Top + wxWin.Height / 2, "anchor should sit near bottom input box");
+                AssertTrue(anchor.Right <= wxWin.Right && anchor.Bottom <= wxWin.Bottom, "anchor must stay inside window");
+                Rectangle smallDlg = new Rectangle(100, 100, 300, 260);
+                AssertTrue(EditorTracker.ComputeWeChatFallbackAnchor(smallDlg).IsEmpty, "small dialog should return empty anchor");
+            });
+
+            test("EditorTracker GetCaretScreenRect origin & Qt5 thin caret filtering", delegate
+            {
+                NativeMethods.GUITHREADINFO bogusZero = new NativeMethods.GUITHREADINFO();
+                bogusZero.hwndCaret = new IntPtr(1);
+                bogusZero.rcCaret = new NativeMethods.RECT();
+                AssertTrue(EditorTracker.GetCaretScreenRect(true, bogusZero).IsEmpty, "zero caret must be rejected");
+
+                NativeMethods.GUITHREADINFO bogusTiny = new NativeMethods.GUITHREADINFO();
+                bogusTiny.hwndCaret = new IntPtr(1);
+                bogusTiny.rcCaret = new NativeMethods.RECT();
+                bogusTiny.rcCaret.Left = 0;
+                bogusTiny.rcCaret.Top = 0;
+                bogusTiny.rcCaret.Right = 2;
+                bogusTiny.rcCaret.Bottom = 2;
+                AssertTrue(EditorTracker.GetCaretScreenRect(true, bogusTiny).IsEmpty, "origin (0,0,2,2) caret must be rejected");
+
+                // Real Qt5 / WeChat 4.x thin caret (Height=2px) relative to an actual window.
+                using (Form dummy = new Form())
+                {
+                    dummy.StartPosition = FormStartPosition.Manual;
+                    dummy.Location = new Point(200, 200);
+                    dummy.Size = new Size(400, 400);
+                    IntPtr h = dummy.Handle;
+                    NativeMethods.GUITHREADINFO qtCaret = new NativeMethods.GUITHREADINFO();
+                    qtCaret.hwndCaret = h;
+                    qtCaret.rcCaret = new NativeMethods.RECT();
+                    qtCaret.rcCaret.Left = 364;
+                    qtCaret.rcCaret.Top = 793;
+                    qtCaret.rcCaret.Right = 366;
+                    qtCaret.rcCaret.Bottom = 795;
+                    Rectangle res = EditorTracker.GetCaretScreenRect(true, qtCaret);
+                    AssertTrue(!res.IsEmpty, "WeChat 4.x thin caret must be accepted");
+                    AssertTrue(res.Height >= 12, "normalized caret height should be >= 12");
+                }
+            });
+
             test("FloatingButtonForm non-activating styles & WM_MOUSEACTIVATE", delegate
             {
                 using (FloatingButtonForm btn = new FloatingButtonForm())
@@ -417,6 +477,7 @@ namespace SanguoPlugin
 
         private readonly AppConfig _config;
         private readonly Icon _appIcon;
+        private readonly Control _uiInvoker;
         private readonly MessageHostWindow _msgWindow;
         private readonly NotifyIcon _tray;
         private readonly ToolStripMenuItem _floatToggleItem;
@@ -435,13 +496,19 @@ namespace SanguoPlugin
             _config = AppConfig.Load();
             _appIcon = LoadAppIcon();
 
+            // Dedicated hidden STA control created on the main UI thread so BeginInvoke always works.
+            _uiInvoker = new Control();
+            _uiInvoker.CreateControl();
+            GC.KeepAlive(_uiInvoker.Handle);
+
             _msgWindow = new MessageHostWindow(wakeMsg);
-            _msgWindow.HotkeyPressed += delegate { TriggerRewriteOrCancel(); };
+            _msgWindow.HotkeyPressed += delegate { TriggerRewriteOrCancel("hotkey"); };
             _msgWindow.WakeRequested += delegate { ShowSettingsWindow(); };
 
             _floatingBtn = new FloatingButtonForm();
+            GC.KeepAlive(_floatingBtn.Handle);
             _floatingBtn.SetAnchorModeLabel(string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase));
-            _floatingBtn.RewriteOrCancelRequested += delegate { TriggerRewriteOrCancel(); };
+            _floatingBtn.RewriteOrCancelRequested += delegate { TriggerRewriteOrCancel("float"); };
             _floatingBtn.OpenSettingsRequested += delegate { ShowSettingsWindow(); };
             _floatingBtn.ToggleAnchorModeRequested += delegate { ToggleAnchorMode(); };
             _floatingBtn.HideFloatingRequested += delegate
@@ -455,6 +522,7 @@ namespace SanguoPlugin
             _floatingBtn.PositionDragged += OnFloatingPositionDragged;
 
             _toast = new ToastForm();
+            GC.KeepAlive(_toast.Handle);
 
             _settingsForm = new SettingsForm(_config, _appIcon, delegate
             {
@@ -475,7 +543,7 @@ namespace SanguoPlugin
             openItem.Click += delegate { ShowSettingsWindow(); };
 
             ToolStripMenuItem triggerItem = new ToolStripMenuItem("立即改写当前输入框");
-            triggerItem.Click += delegate { TriggerRewriteOrCancel(); };
+            triggerItem.Click += delegate { TriggerRewriteOrCancel("tray"); };
 
             ToolStripMenuItem modeItem = new ToolStripMenuItem("切换跟随 / 固定位置");
             modeItem.Click += delegate { ToggleAnchorMode(); };
@@ -502,6 +570,7 @@ namespace SanguoPlugin
 
             SyncRuntimeState();
             _tracker.Start();
+            DiagLog.Write("app start v" + AppConfig.AppVersion + " hotkeyReg=" + (_hotkeyRegistered ? "1" : "0") + " float=" + (_config.ShowFloatingButton ? "1" : "0"));
 
             if (forceShow || string.IsNullOrEmpty(_config.ApiKey))
             {
@@ -646,17 +715,26 @@ namespace SanguoPlugin
 
         private void _msgWindowHandleInvoke(Action action)
         {
-            if (_settingsForm != null && _settingsForm.IsHandleCreated && _settingsForm.InvokeRequired)
+            if (_disposed) return;
+            if (_uiInvoker != null && !_uiInvoker.IsDisposed && _uiInvoker.IsHandleCreated)
+            {
+                if (_uiInvoker.InvokeRequired)
+                {
+                    _uiInvoker.BeginInvoke(action);
+                }
+                else
+                {
+                    action();
+                }
+                return;
+            }
+            if (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.IsHandleCreated && _settingsForm.InvokeRequired)
             {
                 _settingsForm.BeginInvoke(action);
             }
-            else if (_floatingBtn != null && _floatingBtn.IsHandleCreated && _floatingBtn.InvokeRequired)
+            else if (_floatingBtn != null && !_floatingBtn.IsDisposed && _floatingBtn.IsHandleCreated && _floatingBtn.InvokeRequired)
             {
                 _floatingBtn.BeginInvoke(action);
-            }
-            else
-            {
-                action();
             }
         }
 
@@ -689,7 +767,7 @@ namespace SanguoPlugin
             _msgWindowHandleInvoke(showAction);
         }
 
-        private async void TriggerRewriteOrCancel()
+        private async void TriggerRewriteOrCancel(string source)
         {
             if (_activeCts != null)
             {
@@ -708,8 +786,12 @@ namespace SanguoPlugin
             IntPtr fg = NativeMethods.GetForegroundWindow();
             if (fg == IntPtr.Zero)
             {
+                DiagLog.Write("trigger src=" + source + " abort=no-fg");
                 return;
             }
+
+            string fgCls = NativeMethods.GetWindowClassName(fg);
+            DiagLog.Write("trigger src=" + source + " fgCls=" + fgCls);
 
             // Fast path: inside our own SettingsForm draft box.
             if (_settingsForm.Visible && _settingsForm.IsHandleCreated && fg == _settingsForm.Handle
@@ -731,11 +813,14 @@ namespace SanguoPlugin
 
             try
             {
-                Control staOwner = _floatingBtn.IsHandleCreated ? (Control)_floatingBtn : (Control)_settingsForm;
+                if (string.Equals(source, "float", StringComparison.Ordinal))
+                {
+                    await Task.Delay(30);
+                }
                 await TextReplacer.ExecuteUniversalReplaceAsync(
                     fg,
                     _config,
-                    staOwner,
+                    _uiInvoker,
                     _activeCts.Token,
                     delegate(string msg) { ShowToast(msg); });
             }
@@ -832,6 +917,7 @@ namespace SanguoPlugin
             _settingsForm.Close();
             _settingsForm.Dispose();
             _msgWindow.Dispose();
+            _uiInvoker.Dispose();
             ExitThread();
         }
     }

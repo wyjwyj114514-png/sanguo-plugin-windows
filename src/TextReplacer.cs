@@ -58,49 +58,114 @@ namespace SanguoPlugin
                 return null;
             }
 
-            WaitForModifiersRelease(400);
+            await Task.Run(delegate { WaitForModifiersRelease(900); }).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
             string captured = null;
-            await RunOnStaAsync(staOwner, delegate
+            string mode = "none";
+            ClipboardSnapshot snap = null;
+            Exception readErr = null;
+            try
             {
-                using (ClipboardSnapshot snap = CaptureClipboard())
+                // Step 1 (STA): snapshot user clipboard and clear it so Ctrl+C change detection is reliable.
+                await RunOnStaAsync(staOwner, delegate
                 {
-                    // Try copying selection first.
-                    uint seq1 = NativeMethods.GetClipboardSequenceNumber();
-                    SendCtrlChord(NativeMethods.VK_C);
-                    bool selChanged = WaitClipboardChange(seq1, 150);
-                    string selText = selChanged ? GetClipboardTextSafe() : string.Empty;
+                    snap = CaptureClipboard();
+                    ClearClipboardSafe();
+                }).ConfigureAwait(false);
 
-                    if (!string.IsNullOrEmpty(selText))
+                // Step 2 (Worker): try copying active selection first (never block STA UI thread).
+                bool selChanged = false;
+                uint seq1 = NativeMethods.GetClipboardSequenceNumber();
+                await Task.Run(delegate
+                {
+                    SendCtrlChord(NativeMethods.VK_C);
+                    selChanged = WaitClipboardChange(seq1, 240);
+                }).ConfigureAwait(false);
+
+                string selText = string.Empty;
+                await RunOnStaAsync(staOwner, delegate
+                {
+                    selText = GetClipboardTextSafe();
+                }).ConfigureAwait(false);
+
+                if (!string.IsNullOrEmpty(selText))
+                {
+                    captured = selText;
+                    mode = "sel";
+                }
+                else
+                {
+                    // Step 3 (Worker): no selection -> select all in current box and copy.
+                    bool allChanged = false;
+                    await Task.Run(delegate
                     {
-                        captured = selText;
-                    }
-                    else
-                    {
-                        // No selection: select all inside current box and copy.
                         SendCtrlChord(NativeMethods.VK_A);
-                        Thread.Sleep(45);
+                        Thread.Sleep(70);
                         uint seq2 = NativeMethods.GetClipboardSequenceNumber();
                         SendCtrlChord(NativeMethods.VK_C);
-                        bool allChanged = WaitClipboardChange(seq2, 180);
-                        string allText = allChanged ? GetClipboardTextSafe() : string.Empty;
-                        captured = allText;
+                        allChanged = WaitClipboardChange(seq2, 280);
+                    }).ConfigureAwait(false);
+
+                    string allText = string.Empty;
+                    await RunOnStaAsync(staOwner, delegate
+                    {
+                        allText = GetClipboardTextSafe();
+                    }).ConfigureAwait(false);
+
+                    // Slow-Qt fallback: retry Ctrl+A + Ctrl+C once.
+                    if (string.IsNullOrEmpty(allText))
+                    {
+                        await Task.Run(delegate
+                        {
+                            SendCtrlChord(NativeMethods.VK_A);
+                            Thread.Sleep(90);
+                            uint seq3 = NativeMethods.GetClipboardSequenceNumber();
+                            SendCtrlChord(NativeMethods.VK_C);
+                            allChanged = WaitClipboardChange(seq3, 300) || allChanged;
+                        }).ConfigureAwait(false);
+
+                        await RunOnStaAsync(staOwner, delegate
+                        {
+                            allText = GetClipboardTextSafe();
+                        }).ConfigureAwait(false);
                     }
 
-                    // Always restore user's original clipboard before network call.
-                    RestoreClipboard(snap);
+                    captured = allText;
+                    mode = "all";
+                    DiagLog.Write(string.Format("read selChanged={0} allChanged={1} len={2}",
+                        selChanged ? "1" : "0", allChanged ? "1" : "0", (captured ?? string.Empty).Length));
                 }
-            }).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                readErr = ex;
+            }
+
+            // Always restore user's original clipboard before network call (outside finally for C# 5).
+            if (snap != null)
+            {
+                await RunOnStaAsync(staOwner, delegate
+                {
+                    RestoreClipboard(snap);
+                }).ConfigureAwait(false);
+                snap.Dispose();
+            }
+            if (readErr != null)
+            {
+                throw readErr;
+            }
 
             string trimmed = (captured ?? string.Empty).Trim();
             if (trimmed.Length == 0)
             {
-                Notify(notify, "当前输入框为空");
+                DiagLog.Write("replace abort=empty mode=" + mode);
+                Notify(notify, "未读取到输入文字，请先点击聊天输入框或选中文字");
                 return null;
             }
             if (trimmed.Length > MaxDraftLength)
             {
+                DiagLog.Write("replace abort=too-long len=" + trimmed.Length);
                 Notify(notify, "文本超过 2000 字，请先选中要改写的句子");
                 return null;
             }
@@ -109,20 +174,47 @@ namespace SanguoPlugin
             ct.ThrowIfCancellationRequested();
 
             IntPtr currentFg = NativeMethods.GetForegroundWindow();
-            if (currentFg == targetHwnd)
+            bool fgMatch = (currentFg == targetHwnd);
+            DiagLog.Write(string.Format("replace mode={0} inLen={1} outLen={2} fgMatch={3}",
+                mode, trimmed.Length, rewritten.Length, fgMatch ? "1" : "0"));
+
+            if (fgMatch)
             {
-                await RunOnStaAsync(staOwner, delegate
+                ClipboardSnapshot snap2 = null;
+                Exception pasteErr = null;
+                try
                 {
-                    using (ClipboardSnapshot snap = CaptureClipboard())
+                    await RunOnStaAsync(staOwner, delegate
                     {
+                        snap2 = CaptureClipboard();
                         SetClipboardTextSafe(rewritten);
-                        Thread.Sleep(25);
-                        // Paste rewritten text only. Never send Enter.
+                    }).ConfigureAwait(false);
+
+                    // Paste rewritten text only on worker thread. Never send Enter.
+                    await Task.Run(delegate
+                    {
+                        Thread.Sleep(35);
                         SendCtrlChord(NativeMethods.VK_V);
-                        Thread.Sleep(220);
-                        RestoreClipboard(snap);
-                    }
-                }).ConfigureAwait(false);
+                        Thread.Sleep(320);
+                    }).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    pasteErr = ex;
+                }
+
+                if (snap2 != null)
+                {
+                    await RunOnStaAsync(staOwner, delegate
+                    {
+                        RestoreClipboard(snap2);
+                    }).ConfigureAwait(false);
+                    snap2.Dispose();
+                }
+                if (pasteErr != null)
+                {
+                    throw pasteErr;
+                }
                 Notify(notify, "已替换为老三国台词（未发送）");
             }
             else
@@ -192,18 +284,32 @@ namespace SanguoPlugin
 
         private static void WaitForModifiersRelease(int maxWaitMs)
         {
+            bool altWasDown = IsKeyDown(NativeMethods.VK_MENU)
+                || IsKeyDown(NativeMethods.VK_LMENU)
+                || IsKeyDown(NativeMethods.VK_RMENU);
+
             int waited = 0;
             while (waited < maxWaitMs)
             {
                 bool anyDown = IsKeyDown(NativeMethods.VK_MENU)
+                    || IsKeyDown(NativeMethods.VK_LMENU)
+                    || IsKeyDown(NativeMethods.VK_RMENU)
                     || IsKeyDown(NativeMethods.VK_CONTROL)
                     || IsKeyDown(NativeMethods.VK_SHIFT)
                     || IsKeyDown(NativeMethods.VK_LWIN)
                     || IsKeyDown(NativeMethods.VK_RWIN);
-                if (!anyDown) return;
+                if (!anyDown) break;
                 Thread.Sleep(20);
                 waited += 20;
             }
+
+            if (altWasDown)
+            {
+                // Ensure Alt key-up is flushed so Qt5 never activates the window menu bar.
+                if (IsKeyDown(NativeMethods.VK_LMENU)) SendSingleKey(NativeMethods.VK_LMENU, true);
+                if (IsKeyDown(NativeMethods.VK_RMENU)) SendSingleKey(NativeMethods.VK_RMENU, true);
+            }
+            Thread.Sleep(35);
         }
 
         private static bool IsKeyDown(ushort vk)
@@ -218,7 +324,7 @@ namespace SanguoPlugin
             {
                 if (NativeMethods.GetClipboardSequenceNumber() != initialSeq)
                 {
-                    Thread.Sleep(15);
+                    Thread.Sleep(20);
                     return true;
                 }
                 Thread.Sleep(15);
@@ -227,26 +333,56 @@ namespace SanguoPlugin
             return NativeMethods.GetClipboardSequenceNumber() != initialSeq;
         }
 
+        // Send step-by-step with VK_LCONTROL and hardware scan codes so Qt 5.15 (Weixin.exe) reliably handles it.
         private static void SendCtrlChord(ushort vk)
         {
-            NativeMethods.INPUT[] inputs = new NativeMethods.INPUT[4];
-            inputs[0] = CreateKeyInput(NativeMethods.VK_CONTROL, false);
-            inputs[1] = CreateKeyInput(vk, false);
-            inputs[2] = CreateKeyInput(vk, true);
-            inputs[3] = CreateKeyInput(NativeMethods.VK_CONTROL, true);
-            NativeMethods.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(NativeMethods.INPUT)));
+            SendSingleKey(NativeMethods.VK_LCONTROL, false);
+            Thread.Sleep(25);
+            SendSingleKey(vk, false);
+            Thread.Sleep(35);
+            SendSingleKey(vk, true);
+            Thread.Sleep(25);
+            SendSingleKey(NativeMethods.VK_LCONTROL, true);
+            Thread.Sleep(20);
         }
 
-        private static NativeMethods.INPUT CreateKeyInput(ushort vk, bool keyUp)
+        private static void SendSingleKey(ushort vk, bool keyUp)
+        {
+            NativeMethods.INPUT[] inputs = new NativeMethods.INPUT[1];
+            inputs[0] = CreateKeyInput(vk, keyUp);
+            NativeMethods.SendInput(1, inputs, Marshal.SizeOf(typeof(NativeMethods.INPUT)));
+        }
+
+        internal static NativeMethods.INPUT CreateKeyInput(ushort vk, bool keyUp)
         {
             NativeMethods.INPUT input = new NativeMethods.INPUT();
             input.type = NativeMethods.INPUT_KEYBOARD;
             input.U.ki.wVk = vk;
-            input.U.ki.wScan = 0;
+            input.U.ki.wScan = NativeMethods.GetScanCode(vk);
             input.U.ki.dwFlags = keyUp ? NativeMethods.KEYEVENTF_KEYUP : 0;
             input.U.ki.time = 0;
             input.U.ki.dwExtraInfo = IntPtr.Zero;
             return input;
+        }
+
+        private static void ClearClipboardSafe()
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    Clipboard.Clear();
+                    return;
+                }
+                catch (ExternalException)
+                {
+                    Thread.Sleep(20);
+                }
+                catch
+                {
+                    return;
+                }
+            }
         }
 
         private static ClipboardSnapshot CaptureClipboard()

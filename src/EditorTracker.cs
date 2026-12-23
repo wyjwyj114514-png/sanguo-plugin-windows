@@ -84,6 +84,7 @@ namespace SanguoPlugin
         private TrackedTarget _lastVisibleTarget;
         private DateTime _lastSeenUtc = DateTime.MinValue;
         private readonly TimeSpan _hideGrace = TimeSpan.FromMilliseconds(350);
+        private string _lastLogKey = string.Empty;
 
         public event Action<TrackedTarget> TargetChanged;
 
@@ -298,8 +299,21 @@ namespace SanguoPlugin
 
             Rectangle liveCaret = GetCaretScreenRect(hasGui, gui);
             bool hasLiveCaret = !liveCaret.IsEmpty;
+            bool isWeChatProc = string.Equals(procName, "Weixin", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(procName, "WeChat", StringComparison.OrdinalIgnoreCase);
+            bool isWeChatMainWin = isWeChatProc && (
+                string.Equals(cls, "Qt51514QWindowIcon", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(cls, "WeChatMainWndForPC", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(cls, "ChatWnd", StringComparison.OrdinalIgnoreCase));
+            Rectangle winRect = Rectangle.Empty;
+            NativeMethods.RECT fgRect;
+            if (NativeMethods.GetWindowRect(fg, out fgRect))
+            {
+                winRect = fgRect.ToRectangle();
+            }
 
             bool editable = false;
+            bool blockedByPassword = false;
             Rectangle uiaRect = Rectangle.Empty;
 
             try
@@ -310,6 +324,8 @@ namespace SanguoPlugin
                     object isPwd = focused.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true);
                     if (isPwd is bool && (bool)isPwd)
                     {
+                        blockedByPassword = true;
+                        LogTransition(procName, cls, hasLiveCaret, false, "password");
                         return new TrackedTarget();
                     }
 
@@ -317,6 +333,7 @@ namespace SanguoPlugin
                     bool isEnabled = !(enabledObj is bool) || (bool)enabledObj;
                     if (!isEnabled)
                     {
+                        LogTransition(procName, cls, hasLiveCaret, false, "disabled");
                         return new TrackedTarget();
                     }
 
@@ -347,8 +364,9 @@ namespace SanguoPlugin
                     else if (!isReadOnly && KnownChatOrEditorProcesses.Contains(procName)
                         && ((hasLiveCaret) || (uiaRect.Width >= 60 && uiaRect.Height >= 16 && focused.Current.HasKeyboardFocus)))
                     {
-                        // WeChat/QQ custom-rendered inputs may report generic Pane/Custom controls.
-                        if (ct == ControlType.Edit || ct == ControlType.Document || ct == ControlType.Custom || ct == ControlType.Pane || hasLiveCaret)
+                        // WeChat/QQ custom-rendered inputs may report generic Pane/Custom/Window controls.
+                        if (ct == ControlType.Edit || ct == ControlType.Document || ct == ControlType.Custom
+                            || ct == ControlType.Pane || (isWeChatMainWin && hasLiveCaret))
                         {
                             editable = true;
                         }
@@ -363,32 +381,49 @@ namespace SanguoPlugin
                 }
             }
 
-            if (!editable && hasLiveCaret && !IsConsoleClass(cls))
+            if (!blockedByPassword && !editable && hasLiveCaret && !IsConsoleClass(cls))
+            {
+                editable = true;
+            }
+
+            if (!blockedByPassword && !editable && isWeChatMainWin && !winRect.IsEmpty
+                && winRect.Width >= 500 && winRect.Height >= 400)
             {
                 editable = true;
             }
 
             if (!editable)
             {
+                LogTransition(procName, cls, hasLiveCaret, false, "not-editable");
                 return new TrackedTarget();
             }
 
             Rectangle chosenAnchor = Rectangle.Empty;
+            string anchorSrc = "none";
             if (hasLiveCaret)
             {
                 chosenAnchor = liveCaret;
+                anchorSrc = "caret";
+            }
+            else if (isWeChatMainWin && !winRect.IsEmpty && winRect.Width >= 500 && winRect.Height >= 400)
+            {
+                chosenAnchor = ComputeWeChatFallbackAnchor(winRect);
+                anchorSrc = "wechat-fallback";
             }
             else if (!uiaRect.IsEmpty)
             {
-                // Anchor near the bottom-left / upper edge of the focused input box.
+                // Anchor near the upper edge of the focused input box.
                 chosenAnchor = new Rectangle(uiaRect.Left + 16, uiaRect.Top, Math.Max(4, uiaRect.Width - 16), uiaRect.Height);
+                anchorSrc = "uia";
             }
             else
             {
+                LogTransition(procName, cls, hasLiveCaret, false, "no-anchor");
                 return new TrackedTarget();
             }
 
             chosenAnchor = NudgeAroundImeCandidate(chosenAnchor);
+            LogTransition(procName, cls, hasLiveCaret, true, anchorSrc);
 
             TrackedTarget result = new TrackedTarget();
             result.Visible = true;
@@ -400,10 +435,41 @@ namespace SanguoPlugin
             return result;
         }
 
-        private static Rectangle GetCaretScreenRect(bool hasGui, NativeMethods.GUITHREADINFO gui)
+        private void LogTransition(string procName, string cls, bool hasCaret, bool visible, string reason)
+        {
+            string key = procName + "|" + cls + "|" + (hasCaret ? "1" : "0") + "|" + (visible ? "1" : "0") + "|" + reason;
+            if (!string.Equals(_lastLogKey, key, StringComparison.Ordinal))
+            {
+                _lastLogKey = key;
+                DiagLog.Write(string.Format("track proc={0} cls={1} caret={2} vis={3} src={4}",
+                    procName, cls, hasCaret ? "1" : "0", visible ? "1" : "0", reason));
+            }
+        }
+
+        internal static Rectangle ComputeWeChatFallbackAnchor(Rectangle windowRect)
+        {
+            if (windowRect.Width < 500 || windowRect.Height < 400)
+            {
+                return Rectangle.Empty;
+            }
+            int x = windowRect.Right - 108;
+            int y = windowRect.Bottom - 165;
+            if (x < windowRect.Left + 24) x = windowRect.Left + 24;
+            if (y < windowRect.Top + 60) y = windowRect.Top + 60;
+            return new Rectangle(x, y, 2, 16);
+        }
+
+        internal static Rectangle GetCaretScreenRect(bool hasGui, NativeMethods.GUITHREADINFO gui)
         {
             if (!hasGui || gui.hwndCaret == IntPtr.Zero) return Rectangle.Empty;
-            if (gui.rcCaret.Height <= 0) return Rectangle.Empty;
+            // Reject bogus origin carets like (0,0,0,0) or (0,0,2,2).
+            if (gui.rcCaret.Left == 0 && gui.rcCaret.Top == 0 && gui.rcCaret.Width <= 2 && gui.rcCaret.Height <= 2)
+            {
+                return Rectangle.Empty;
+            }
+            // Qt5 / WeChat 4.x reports thin carets such as Height=2px.
+            if (gui.rcCaret.Height < 1) return Rectangle.Empty;
+            if (gui.rcCaret.Left < -10000 || gui.rcCaret.Top < -10000) return Rectangle.Empty;
             NativeMethods.POINT pt = new NativeMethods.POINT(gui.rcCaret.Left, gui.rcCaret.Top);
             if (!NativeMethods.ClientToScreen(gui.hwndCaret, ref pt)) return Rectangle.Empty;
             int w = Math.Max(2, gui.rcCaret.Width);

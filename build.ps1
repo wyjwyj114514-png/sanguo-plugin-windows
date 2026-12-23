@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0"
+    [string]$Version = "1.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,7 +42,7 @@ $ArgsList = @(
     "/platform:anycpu",
     "/optimize+",
     "/warn:4",
-    "/out:$ExeMain",
+    "/out:$ExeRelease",
     "/win32icon:$Icon",
     "/win32manifest:$Manifest"
 )
@@ -57,11 +57,21 @@ if ($LASTEXITCODE -ne 0) {
     throw "csc.exe failed with exit code $LASTEXITCODE"
 }
 
-Copy-Item -Path $ExeMain -Destination $ExeRelease -Force
+$CopiedMain = $false
+try {
+    Copy-Item -Path $ExeRelease -Destination $ExeMain -Force
+    $CopiedMain = $true
+} catch {
+    Write-Warning "Could not overwrite $ExeMain (locked by another process): $($_.Exception.Message)"
+}
 $Info = Get-Item $ExeRelease
 $Hash = (Get-FileHash -Path $ExeRelease -Algorithm SHA256).Hash.ToLower()
 
 Write-Host "Build succeeded:"
-Write-Host "  Main:    $ExeMain ($($Info.Length) bytes)"
+if ($CopiedMain) {
+    Write-Host "  Main:    $ExeMain ($($Info.Length) bytes)"
+} else {
+    Write-Host "  Main:    (skipped - file locked) $ExeMain"
+}
 Write-Host "  Release: $ExeRelease ($($Info.Length) bytes)"
 Write-Host "  SHA-256: $Hash"

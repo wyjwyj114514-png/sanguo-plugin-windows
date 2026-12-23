@@ -40,11 +40,15 @@ namespace SanguoPlugin
         public const ushort VK_SHIFT = 0x10;
         public const ushort VK_CONTROL = 0x11;
         public const ushort VK_MENU = 0x12; // Alt
+        public const ushort VK_LCONTROL = 0xA2;
+        public const ushort VK_LMENU = 0xA4;
+        public const ushort VK_RMENU = 0xA5;
         public const ushort VK_LWIN = 0x5B;
         public const ushort VK_RWIN = 0x5C;
         public const ushort VK_A = 0x41;
         public const ushort VK_C = 0x43;
         public const ushort VK_V = 0x56;
+        public const uint MAPVK_VK_TO_VSC = 0;
 
         // SendInput
         public const uint INPUT_KEYBOARD = 1;
@@ -221,6 +225,14 @@ namespace SanguoPlugin
 
         [DllImport("user32.dll")]
         public static extern uint GetClipboardSequenceNumber();
+
+        [DllImport("user32.dll")]
+        public static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+        public static ushort GetScanCode(ushort vk)
+        {
+            return (ushort)MapVirtualKey(vk, MAPVK_VK_TO_VSC);
+        }
 
         public static string GetWindowClassName(IntPtr hWnd)
         {
