@@ -36,20 +36,43 @@ namespace SanguoPlugin
 
     internal static class TextReplacer
     {
+        internal const int MaxAutoReplaceChars = 4000;
         private static readonly Expansion Session = new Expansion();
+
+        public static Task<string> ExecuteUniversalReplaceAsync(
+            IntPtr targetHwnd,
+            AppConfig cfg,
+            Control staOwner,
+            CancellationToken ct,
+            Action<string> notify,
+            bool undo = false)
+        {
+            return ExecuteUniversalReplaceAsync(targetHwnd, cfg, staOwner, ct, notify, undo, null);
+        }
 
         public static async Task<string> ExecuteUniversalReplaceAsync(
             IntPtr targetHwnd,
             AppConfig cfg,
             Control staOwner,
             CancellationToken ct,
-            Action<string> notify, bool undo = false)
+            Action<string> notify,
+            bool undo,
+            string processName)
         {
             if (targetHwnd == IntPtr.Zero)
             {
                 Notify(notify, "未找到目标输入框");
                 return null;
             }
+
+            if (string.IsNullOrEmpty(processName))
+            {
+                uint pid;
+                NativeMethods.GetWindowThreadProcessId(targetHwnd, out pid);
+                processName = EditorTracker.GetProcessNameCached(pid);
+            }
+            bool isSlowQt = string.Equals(processName, "Weixin", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(processName, "WeChat", StringComparison.OrdinalIgnoreCase);
 
             // Double-check password safety right before sending any keystrokes.
             if (EditorTracker.IsFocusedElementPassword())
@@ -58,115 +81,147 @@ namespace SanguoPlugin
                 return null;
             }
 
-            await Task.Run(delegate { WaitForModifiersRelease(900); }).ConfigureAwait(false);
+            await Task.Run(delegate { WaitForModifiersRelease(900, isSlowQt); }).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
             CheckTarget(targetHwnd, ct);
             string captured = null;
             string mode = "none";
-            ClipboardSnapshot snap = null;
-            Exception readErr = null;
-            try
+
+            // Fast path: for non-Qt apps, read selection or editable text directly via UIA without clipboard sleeps.
+            if (!isSlowQt)
             {
-                // Step 1 (STA): snapshot user clipboard and clear it so Ctrl+C change detection is reliable.
-                await RunOnStaAsync(staOwner, delegate
+                string uiaSel;
+                string uiaFull;
+                if (EditorTracker.TryReadFocusedTextViaUia(out uiaSel, out uiaFull))
                 {
-                    snap = CaptureClipboard();
-                    ClearClipboardSafe();
-                }).ConfigureAwait(false);
-
-                // Step 2 (Worker): try copying active selection first (never block STA UI thread).
-                bool selChanged = false;
-                uint seq1 = NativeMethods.GetClipboardSequenceNumber();
-                await Task.Run(delegate
-                {
-                    SendCtrlChord(NativeMethods.VK_C);
-                    selChanged = WaitClipboardChange(seq1, 240);
-                }).ConfigureAwait(false);
-
-                string selText = string.Empty;
-                await RunOnStaAsync(staOwner, delegate
-                {
-                    selText = GetClipboardTextSafe();
-                }).ConfigureAwait(false);
-
-                if (!string.IsNullOrEmpty(selText))
-                {
-                    captured = selText;
-                    mode = "sel";
-                }
-                else
-                {
-                    // Step 3 (Worker): no selection -> select all in current box and copy.
-                    bool allChanged = false;
-                    await Task.Run(delegate
+                    if (!string.IsNullOrEmpty(uiaSel))
                     {
-                        SendCtrlChord(NativeMethods.VK_A);
-                        Thread.Sleep(70);
-                        uint seq2 = NativeMethods.GetClipboardSequenceNumber();
-                        SendCtrlChord(NativeMethods.VK_C);
-                        allChanged = WaitClipboardChange(seq2, 280);
-                    }).ConfigureAwait(false);
+                        captured = uiaSel;
+                        mode = "sel";
+                        DiagLog.Write("read uia-fast sel len=" + uiaSel.Length);
+                    }
+                    else if (!string.IsNullOrEmpty(uiaFull))
+                    {
+                        captured = uiaFull;
+                        mode = "all";
+                        DiagLog.Write("read uia-fast all len=" + uiaFull.Length);
+                    }
+                }
+            }
 
-                    string allText = string.Empty;
+            if (string.IsNullOrEmpty(captured))
+            {
+                int selWait = isSlowQt ? 240 : 120;
+                int allSettle = isSlowQt ? 70 : 30;
+                int allWait = isSlowQt ? 280 : 180;
+                int pollMs = isSlowQt ? 15 : 8;
+                int settleMs = isSlowQt ? 20 : 10;
+
+                ClipboardSnapshot snap = null;
+                Exception readErr = null;
+                try
+                {
+                    // Step 1 (STA): snapshot user clipboard and clear it so Ctrl+C change detection is reliable.
                     await RunOnStaAsync(staOwner, delegate
                     {
-                        allText = GetClipboardTextSafe();
+                        snap = CaptureClipboard();
+                        ClearClipboardSafe();
                     }).ConfigureAwait(false);
 
-                    // Slow-Qt fallback: retry Ctrl+A + Ctrl+C once.
-                    if (string.IsNullOrEmpty(allText))
+                    // Step 2 (Worker): try copying active selection first (never block STA UI thread).
+                    bool selChanged = false;
+                    uint seq1 = NativeMethods.GetClipboardSequenceNumber();
+                    await Task.Run(delegate
                     {
+                        SendCtrlChord(NativeMethods.VK_C, isSlowQt);
+                        selChanged = WaitClipboardChange(seq1, selWait, pollMs, settleMs);
+                    }).ConfigureAwait(false);
+
+                    string selText = string.Empty;
+                    await RunOnStaAsync(staOwner, delegate
+                    {
+                        selText = GetClipboardTextSafe();
+                    }).ConfigureAwait(false);
+
+                    if (!string.IsNullOrEmpty(selText))
+                    {
+                        captured = selText;
+                        mode = "sel";
+                    }
+                    else
+                    {
+                        // Step 3 (Worker): no selection -> select all in current box and copy.
+                        bool allChanged = false;
                         await Task.Run(delegate
                         {
-                            SendCtrlChord(NativeMethods.VK_A);
-                            Thread.Sleep(90);
-                            uint seq3 = NativeMethods.GetClipboardSequenceNumber();
-                            SendCtrlChord(NativeMethods.VK_C);
-                            allChanged = WaitClipboardChange(seq3, 300) || allChanged;
+                            SendCtrlChord(NativeMethods.VK_A, isSlowQt);
+                            Thread.Sleep(allSettle);
+                            uint seq2 = NativeMethods.GetClipboardSequenceNumber();
+                            SendCtrlChord(NativeMethods.VK_C, isSlowQt);
+                            allChanged = WaitClipboardChange(seq2, allWait, pollMs, settleMs);
                         }).ConfigureAwait(false);
 
+                        string allText = string.Empty;
                         await RunOnStaAsync(staOwner, delegate
                         {
                             allText = GetClipboardTextSafe();
                         }).ConfigureAwait(false);
-                    }
 
-                    captured = allText;
-                    mode = "all";
-                    DiagLog.Write(string.Format("read selChanged={0} allChanged={1} len={2}",
-                        selChanged ? "1" : "0", allChanged ? "1" : "0", (captured ?? string.Empty).Length));
-
-                    // UIA TextPattern fallback for ProseMirror / contenteditable if Ctrl+C missed.
-                    if (string.IsNullOrEmpty(captured))
-                    {
-                        string tpText = EditorTracker.GetFocusedEditableTextFallback(-1);
-                        if (!string.IsNullOrEmpty(tpText))
+                        // Slow-Qt fallback: retry Ctrl+A + Ctrl+C once.
+                        if (string.IsNullOrEmpty(allText))
                         {
-                            captured = tpText;
-                            mode = "all";
-                            DiagLog.Write("read uia-textpat fallback len=" + tpText.Length);
+                            await Task.Run(delegate
+                            {
+                                SendCtrlChord(NativeMethods.VK_A, isSlowQt);
+                                Thread.Sleep(isSlowQt ? 90 : 45);
+                                uint seq3 = NativeMethods.GetClipboardSequenceNumber();
+                                SendCtrlChord(NativeMethods.VK_C, isSlowQt);
+                                allChanged = WaitClipboardChange(seq3, isSlowQt ? 300 : 200, pollMs, settleMs) || allChanged;
+                            }).ConfigureAwait(false);
+
+                            await RunOnStaAsync(staOwner, delegate
+                            {
+                                allText = GetClipboardTextSafe();
+                            }).ConfigureAwait(false);
+                        }
+
+                        captured = allText;
+                        mode = "all";
+                        DiagLog.Write(string.Format("read selChanged={0} allChanged={1} len={2}",
+                            selChanged ? "1" : "0", allChanged ? "1" : "0", (captured ?? string.Empty).Length));
+
+                        // UIA TextPattern fallback for ProseMirror / contenteditable if Ctrl+C missed.
+                        if (string.IsNullOrEmpty(captured))
+                        {
+                            string tpText = EditorTracker.GetFocusedEditableTextFallback(MaxAutoReplaceChars + 1);
+                            if (!string.IsNullOrEmpty(tpText))
+                            {
+                                captured = tpText;
+                                mode = "all";
+                                DiagLog.Write("read uia-textpat fallback len=" + tpText.Length);
+                            }
                         }
                     }
                 }
-            }
-            catch (Exception ex)
-            {
-                readErr = ex;
-            }
-
-            // Always restore user's original clipboard before network call (outside finally for C# 5).
-            if (snap != null)
-            {
-                await RunOnStaAsync(staOwner, delegate
+                catch (Exception ex)
                 {
-                    RestoreClipboard(snap);
-                }).ConfigureAwait(false);
-                snap.Dispose();
-            }
-            if (readErr != null)
-            {
-                throw readErr;
+                    readErr = ex;
+                }
+
+                // Always restore user's original clipboard before network call (outside finally for C# 5).
+                if (snap != null)
+                {
+                    await RunOnStaAsync(staOwner, delegate
+                    {
+                        RestoreClipboard(snap);
+                    }).ConfigureAwait(false);
+                    snap.Dispose();
+                }
+                if (readErr != null)
+                {
+                    throw readErr;
+                }
             }
 
             string trimmed = (captured ?? string.Empty).Trim();
@@ -174,6 +229,12 @@ namespace SanguoPlugin
             {
                 DiagLog.Write("replace abort=empty mode=" + mode);
                 Notify(notify, "未读取到输入文字，请先点击聊天输入框或选中文字");
+                return null;
+            }
+            if (trimmed.Length > MaxAutoReplaceChars)
+            {
+                DiagLog.Write("replace abort=too-long len=" + trimmed.Length);
+                Notify(notify, "文字过长（" + trimmed.Length + "字，上限" + MaxAutoReplaceChars + "字），已跳过防误触");
                 return null;
             }
             Expansion.Change change = await Session.PrepareAsync(cfg, targetHwnd, trimmed, undo, ct).ConfigureAwait(false);
@@ -189,6 +250,10 @@ namespace SanguoPlugin
             {
                 ClipboardSnapshot snap2 = null;
                 Exception pasteErr = null;
+                bool pasteSent = false;
+                uint pasteSequence = 0;
+                int pollMs = isSlowQt ? 15 : 8;
+                int settleMs = isSlowQt ? 20 : 10;
                 try
                 {
                     await RunOnStaAsync(staOwner, delegate
@@ -197,7 +262,6 @@ namespace SanguoPlugin
                         ClearClipboardSafe();
                     }).ConfigureAwait(false);
 
-                    uint pasteSequence = 0;
                     // Re-read the actual selection after a long request. A foreground HWND
                     // alone does not distinguish two chats inside the same window.
                     await Task.Run(delegate
@@ -205,19 +269,19 @@ namespace SanguoPlugin
                         CheckTarget(targetHwnd, ct);
                         if (mode == "all")
                         {
-                            SendCtrlChord(NativeMethods.VK_A);
-                            Thread.Sleep(50);
+                            SendCtrlChord(NativeMethods.VK_A, isSlowQt);
+                            Thread.Sleep(isSlowQt ? 50 : 25);
                         }
                         CheckTarget(targetHwnd, ct);
                         uint seq = NativeMethods.GetClipboardSequenceNumber();
-                        SendCtrlChord(NativeMethods.VK_C);
-                        WaitClipboardChange(seq, 400);
+                        SendCtrlChord(NativeMethods.VK_C, isSlowQt);
+                        WaitClipboardChange(seq, isSlowQt ? 400 : 220, pollMs, settleMs);
                     }).ConfigureAwait(false);
                     await RunOnStaAsync(staOwner, delegate
                     {
                         string current = GetClipboardTextSafe();
                         if (string.IsNullOrEmpty(current) && mode == "all")
-                            current = EditorTracker.GetFocusedEditableTextFallback(-1);
+                            current = EditorTracker.GetFocusedEditableTextFallback(MaxAutoReplaceChars + 1);
                         if (string.IsNullOrEmpty(current) || current.Replace("\r\n", "\n") != captured.Replace("\r\n", "\n"))
                             throw new InvalidOperationException("输入内容或选区已变化，未覆盖原稿");
                         SetClipboardTextSafe(rewritten);
@@ -227,12 +291,13 @@ namespace SanguoPlugin
                     }).ConfigureAwait(false);
                     await Task.Run(delegate
                     {
-                        Thread.Sleep(35);
+                        Thread.Sleep(isSlowQt ? 35 : 15);
                         CheckTarget(targetHwnd, ct);
                         if (NativeMethods.GetClipboardSequenceNumber() != pasteSequence)
                             throw new InvalidOperationException("剪贴板已变化，未替换");
-                        SendCtrlChord(NativeMethods.VK_V);
-                        Thread.Sleep(320);
+                        SendCtrlChord(NativeMethods.VK_V, isSlowQt);
+                        pasteSent = true;
+                        Thread.Sleep(isSlowQt ? 140 : 60);
                     }).ConfigureAwait(false);
                 }
                 catch (Exception ex)
@@ -240,19 +305,29 @@ namespace SanguoPlugin
                     pasteErr = ex;
                 }
 
-                if (snap2 != null)
+                if (pasteErr != null || !pasteSent)
                 {
-                    await RunOnStaAsync(staOwner, delegate
+                    if (snap2 != null)
                     {
-                        RestoreClipboard(snap2);
-                    }).ConfigureAwait(false);
-                    snap2.Dispose();
+                        await RunOnStaAsync(staOwner, delegate
+                        {
+                            RestoreClipboard(snap2);
+                        }).ConfigureAwait(false);
+                        snap2.Dispose();
+                    }
+                    if (pasteErr != null)
+                    {
+                        throw pasteErr;
+                    }
                 }
-                if (pasteErr != null)
+                else
                 {
-                    throw pasteErr;
+                    Notify(notify, undo ? "已回退上一版" : "第" + change.After.Round + "轮 · " + rewritten.Length + "字（未发送）");
+                    if (snap2 != null)
+                    {
+                        ScheduleClipboardRestore(staOwner, snap2, pasteSequence);
+                    }
                 }
-                Notify(notify, undo ? "已回退上一版" : "第" + change.After.Round + "轮 · " + rewritten.Length + "字（未发送）");
             }
             else
             {
@@ -265,6 +340,34 @@ namespace SanguoPlugin
 
             Session.Accept(change);
             return rewritten;
+        }
+
+        private static void ScheduleClipboardRestore(Control staOwner, ClipboardSnapshot snap, uint expectedSequence)
+        {
+            Task.Run(async delegate
+            {
+                try
+                {
+                    await Task.Delay(240).ConfigureAwait(false);
+                    if (NativeMethods.GetClipboardSequenceNumber() == expectedSequence)
+                    {
+                        await RunOnStaAsync(staOwner, delegate
+                        {
+                            if (NativeMethods.GetClipboardSequenceNumber() == expectedSequence)
+                            {
+                                RestoreClipboard(snap);
+                            }
+                        }).ConfigureAwait(false);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    snap.Dispose();
+                }
+            });
         }
 
         private static void CheckTarget(IntPtr hwnd, CancellationToken ct)
@@ -327,7 +430,7 @@ namespace SanguoPlugin
             return tcs.Task;
         }
 
-        private static void WaitForModifiersRelease(int maxWaitMs)
+        private static void WaitForModifiersRelease(int maxWaitMs, bool isSlowQt)
         {
             bool altWasDown = IsKeyDown(NativeMethods.VK_MENU)
                 || IsKeyDown(NativeMethods.VK_LMENU)
@@ -344,8 +447,8 @@ namespace SanguoPlugin
                     || IsKeyDown(NativeMethods.VK_LWIN)
                     || IsKeyDown(NativeMethods.VK_RWIN);
                 if (!anyDown) break;
-                Thread.Sleep(20);
-                waited += 20;
+                Thread.Sleep(isSlowQt ? 20 : 12);
+                waited += isSlowQt ? 20 : 12;
             }
 
             if (altWasDown)
@@ -354,7 +457,7 @@ namespace SanguoPlugin
                 if (IsKeyDown(NativeMethods.VK_LMENU)) SendSingleKey(NativeMethods.VK_LMENU, true);
                 if (IsKeyDown(NativeMethods.VK_RMENU)) SendSingleKey(NativeMethods.VK_RMENU, true);
             }
-            Thread.Sleep(35);
+            Thread.Sleep(isSlowQt ? 35 : 15);
         }
 
         private static bool IsKeyDown(ushort vk)
@@ -362,33 +465,33 @@ namespace SanguoPlugin
             return (NativeMethods.GetAsyncKeyState((int)vk) & 0x8000) != 0;
         }
 
-        private static bool WaitClipboardChange(uint initialSeq, int timeoutMs)
+        private static bool WaitClipboardChange(uint initialSeq, int timeoutMs, int pollMs, int settleMs)
         {
             int elapsed = 0;
             while (elapsed < timeoutMs)
             {
                 if (NativeMethods.GetClipboardSequenceNumber() != initialSeq)
                 {
-                    Thread.Sleep(20);
+                    Thread.Sleep(settleMs);
                     return true;
                 }
-                Thread.Sleep(15);
-                elapsed += 15;
+                Thread.Sleep(pollMs);
+                elapsed += pollMs;
             }
             return NativeMethods.GetClipboardSequenceNumber() != initialSeq;
         }
 
         // Send step-by-step with VK_LCONTROL and hardware scan codes so Qt 5.15 (Weixin.exe) reliably handles it.
-        private static void SendCtrlChord(ushort vk)
+        private static void SendCtrlChord(ushort vk, bool isSlowQt)
         {
             SendSingleKey(NativeMethods.VK_LCONTROL, false);
-            Thread.Sleep(25);
+            Thread.Sleep(isSlowQt ? 25 : 10);
             SendSingleKey(vk, false);
-            Thread.Sleep(35);
+            Thread.Sleep(isSlowQt ? 35 : 15);
             SendSingleKey(vk, true);
-            Thread.Sleep(25);
+            Thread.Sleep(isSlowQt ? 25 : 10);
             SendSingleKey(NativeMethods.VK_LCONTROL, true);
-            Thread.Sleep(20);
+            Thread.Sleep(isSlowQt ? 20 : 10);
         }
 
         private static void SendSingleKey(ushort vk, bool keyUp)

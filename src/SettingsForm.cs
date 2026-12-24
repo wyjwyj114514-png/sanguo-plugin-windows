@@ -20,10 +20,14 @@ namespace SanguoPlugin
         private string _previewSource;
 
         private CheckBox _chkFloat;
-        private ComboBox _cmbAnchorMode;
         private Button _btnResetPos;
         private CheckBox _chkHotkey;
         private TextBox _txtHotkey;
+        private CheckBox _chkQuickCompose;
+        private TextBox _txtQuickComposeHotkey;
+        private CheckBox _chkPauseFullscreenGame;
+        private Label _lblCustomApps;
+        private Button _btnClearCustomApps;
         private CheckBox _chkAutoStart;
 
         private TextBox _txtApiUrl;
@@ -35,6 +39,8 @@ namespace SanguoPlugin
 
         private int _pendingMods;
         private int _pendingKey;
+        private int _pendingQuickMods;
+        private int _pendingQuickKey;
         private CancellationTokenSource _testCts;
 
         public bool AllowClose { get; set; }
@@ -51,6 +57,8 @@ namespace SanguoPlugin
             _configSaved = onConfigSaved;
             _pendingMods = config.HotkeyModifiers;
             _pendingKey = config.HotkeyKey;
+            _pendingQuickMods = config.QuickComposeModifiers;
+            _pendingQuickKey = config.QuickComposeKey;
             AllowClose = false;
 
             Text = "三国台词插件 · Windows 电脑版 v" + AppConfig.AppVersion;
@@ -63,7 +71,7 @@ namespace SanguoPlugin
             Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular);
             BackColor = Color.FromArgb(250, 246, 238);
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, 680);
+            ClientSize = new Size(560, 740);
             MinimumSize = new Size(520, 620);
 
             BuildLayout();
@@ -196,27 +204,22 @@ namespace SanguoPlugin
             FlowLayoutPanel anchorRow = new FlowLayoutPanel();
             anchorRow.AutoSize = true;
             anchorRow.WrapContents = false;
-            _cmbAnchorMode = new ComboBox();
-            _cmbAnchorMode.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cmbAnchorMode.Width = 175;
-            _cmbAnchorMode.Items.Add("智能跟随输入框");
-            _cmbAnchorMode.Items.Add("固定屏幕位置");
+            Label lblRailHint = CreateRowLabel("贴在输入框上沿，可左右拖动调节");
+            lblRailHint.ForeColor = Color.FromArgb(110, 88, 72);
+            lblRailHint.Margin = new Padding(0, 6, 4, 6);
             _btnResetPos = new Button();
-            _btnResetPos.Text = "重置位置";
-            _btnResetPos.Width = 84;
+            _btnResetPos.Text = "重置水平位置";
+            _btnResetPos.Width = 104;
             _btnResetPos.Height = 27;
-            _btnResetPos.Margin = new Padding(10, 0, 0, 0);
+            _btnResetPos.Margin = new Padding(10, 1, 0, 0);
             _btnResetPos.Click += delegate(object s, EventArgs e)
             {
-                _config.FollowOffsetX = 12;
-                _config.FollowOffsetY = -42;
-                _config.PinnedX = -1;
-                _config.PinnedY = -1;
+                _config.BarX = AppConfig.DefaultBarX;
                 _config.Save();
                 if (_configSaved != null) _configSaved();
-                SetStatus("悬浮钮位置已重置为默认偏移");
+                SetStatus("悬浮钮水平位置已重置为默认（靠右）");
             };
-            anchorRow.Controls.Add(_cmbAnchorMode);
+            anchorRow.Controls.Add(lblRailHint);
             anchorRow.Controls.Add(_btnResetPos);
             compGrid.Controls.Add(anchorRow, 1, 1);
 
@@ -238,11 +241,61 @@ namespace SanguoPlugin
             };
             compGrid.Controls.Add(_txtHotkey, 1, 2);
 
+            _chkQuickCompose = new CheckBox();
+            _chkQuickCompose.Text = "启用古风快写条";
+            _chkQuickCompose.AutoSize = true;
+            _chkQuickCompose.Margin = new Padding(2, 7, 2, 4);
+            compGrid.Controls.Add(_chkQuickCompose, 0, 3);
+
+            _txtQuickComposeHotkey = new TextBox();
+            _txtQuickComposeHotkey.ReadOnly = true;
+            _txtQuickComposeHotkey.Width = 220;
+            _txtQuickComposeHotkey.BackColor = Color.White;
+            _txtQuickComposeHotkey.Margin = new Padding(3, 5, 3, 5);
+            _txtQuickComposeHotkey.KeyDown += OnQuickComposeHotkeyKeyDown;
+            _txtQuickComposeHotkey.Enter += delegate(object s, EventArgs e)
+            {
+                SetStatus("快写条热键（默认 Alt + Shift + Q），只写剪贴板、游戏零风险");
+            };
+            compGrid.Controls.Add(_txtQuickComposeHotkey, 1, 3);
+
+            _chkPauseFullscreenGame = new CheckBox();
+            _chkPauseFullscreenGame.Text = "全屏/游戏时自动静默（防掉帧，绝不向游戏发送按键）";
+            _chkPauseFullscreenGame.AutoSize = true;
+            _chkPauseFullscreenGame.Margin = new Padding(2, 6, 2, 4);
+            compGrid.Controls.Add(_chkPauseFullscreenGame, 0, 4);
+            compGrid.SetColumnSpan(_chkPauseFullscreenGame, 2);
+
+            compGrid.Controls.Add(CreateRowLabel("自定义支持："), 0, 5);
+            FlowLayoutPanel customRow = new FlowLayoutPanel();
+            customRow.AutoSize = true;
+            customRow.WrapContents = true;
+            _lblCustomApps = CreateRowLabel("无（可在托盘一键加入当前软件）");
+            _lblCustomApps.ForeColor = Color.FromArgb(110, 88, 72);
+            _lblCustomApps.MaximumSize = new Size(300, 0);
+            _lblCustomApps.Margin = new Padding(0, 6, 6, 4);
+            _btnClearCustomApps = new Button();
+            _btnClearCustomApps.Text = "清空";
+            _btnClearCustomApps.Width = 56;
+            _btnClearCustomApps.Height = 25;
+            _btnClearCustomApps.Margin = new Padding(4, 2, 0, 0);
+            _btnClearCustomApps.Click += delegate
+            {
+                _config.CustomSupportedApps.Clear();
+                _config.Save();
+                UpdateCustomAppsLabel();
+                if (_configSaved != null) _configSaved();
+                SetStatus("已清空自定义支持名单");
+            };
+            customRow.Controls.Add(_lblCustomApps);
+            customRow.Controls.Add(_btnClearCustomApps);
+            compGrid.Controls.Add(customRow, 1, 5);
+
             _chkAutoStart = new CheckBox();
             _chkAutoStart.Text = "开机自动启动（静默驻留系统托盘）";
             _chkAutoStart.AutoSize = true;
             _chkAutoStart.Margin = new Padding(2, 6, 2, 2);
-            compGrid.Controls.Add(_chkAutoStart, 0, 3);
+            compGrid.Controls.Add(_chkAutoStart, 0, 6);
             compGrid.SetColumnSpan(_chkAutoStart, 2);
 
             grpCompanion.Controls.Add(compGrid);
@@ -377,24 +430,54 @@ namespace SanguoPlugin
             _txtApiKey.Text = _config.ApiKey;
             _txtModel.Text = AppConfig.EffectiveModel(_config.ApiUrl, _config.Model);
             _chkFloat.Checked = _config.ShowFloatingButton;
-            _cmbAnchorMode.SelectedIndex = string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             _chkHotkey.Checked = _config.HotkeyEnabled;
             _pendingMods = _config.HotkeyModifiers;
             _pendingKey = _config.HotkeyKey;
             _txtHotkey.Text = AppConfig.FormatHotkey(_pendingMods, _pendingKey);
+            _chkQuickCompose.Checked = _config.QuickComposeEnabled;
+            _pendingQuickMods = _config.QuickComposeModifiers;
+            _pendingQuickKey = _config.QuickComposeKey;
+            _txtQuickComposeHotkey.Text = AppConfig.FormatHotkey(_pendingQuickMods, _pendingQuickKey);
+            _chkPauseFullscreenGame.Checked = _config.PauseInFullscreenGame;
+            UpdateCustomAppsLabel();
             _chkAutoStart.Checked = _config.AutoStart;
         }
 
+        private void UpdateCustomAppsLabel()
+        {
+            if (_lblCustomApps == null) return;
+            if (_config.CustomSupportedApps == null || _config.CustomSupportedApps.Count == 0)
+            {
+                _lblCustomApps.Text = "无（可在托盘一键加入当前软件）";
+                if (_btnClearCustomApps != null) _btnClearCustomApps.Enabled = false;
+            }
+            else
+            {
+                _lblCustomApps.Text = string.Join("、", _config.CustomSupportedApps.ToArray());
+                if (_btnClearCustomApps != null) _btnClearCustomApps.Enabled = true;
+            }
+        }
+
         private void OnHotkeyKeyDown(object sender, KeyEventArgs e)
+        {
+            HandleHotkeyKeyDown(e, ref _pendingMods, ref _pendingKey, _txtHotkey, "改写热键");
+        }
+
+        private void OnQuickComposeHotkeyKeyDown(object sender, KeyEventArgs e)
+        {
+            HandleHotkeyKeyDown(e, ref _pendingQuickMods, ref _pendingQuickKey, _txtQuickComposeHotkey, "快写条热键");
+        }
+
+        private void HandleHotkeyKeyDown(KeyEventArgs e, ref int modsOut, ref int keyOut, TextBox targetBox, string label)
         {
             e.SuppressKeyPress = true;
             e.Handled = true;
 
             if (e.KeyCode == Keys.Back || e.KeyCode == Keys.Delete)
             {
-                _pendingMods = 0;
-                _pendingKey = 0;
-                _txtHotkey.Text = AppConfig.FormatHotkey(0, 0);
+                modsOut = 0;
+                keyOut = 0;
+                targetBox.Text = AppConfig.FormatHotkey(0, 0);
                 return;
             }
 
@@ -417,10 +500,10 @@ namespace SanguoPlugin
                 return;
             }
 
-            _pendingMods = mods;
-            _pendingKey = (int)e.KeyCode;
-            _txtHotkey.Text = AppConfig.FormatHotkey(_pendingMods, _pendingKey);
-            SetStatus("已录制热键：" + _txtHotkey.Text + "，点「保存配置并生效」启用");
+            modsOut = mods;
+            keyOut = (int)e.KeyCode;
+            targetBox.Text = AppConfig.FormatHotkey(modsOut, keyOut);
+            SetStatus("已录制" + label + "：" + targetBox.Text + "，点「保存配置并生效」启用");
         }
 
         private void SaveUiToConfig()
@@ -435,10 +518,13 @@ namespace SanguoPlugin
             _config.ApiKey = _txtApiKey.Text.Trim();
             _config.Model = model;
             _config.ShowFloatingButton = _chkFloat.Checked;
-            _config.AnchorMode = _cmbAnchorMode.SelectedIndex == 1 ? "Pinned" : "FollowInput";
             _config.HotkeyEnabled = _chkHotkey.Checked;
             _config.HotkeyModifiers = _pendingMods;
             _config.HotkeyKey = _pendingKey;
+            _config.QuickComposeEnabled = _chkQuickCompose.Checked;
+            _config.QuickComposeModifiers = _pendingQuickMods;
+            _config.QuickComposeKey = _pendingQuickKey;
+            _config.PauseInFullscreenGame = _chkPauseFullscreenGame.Checked;
             _config.AutoStart = _chkAutoStart.Checked;
             _config.Save();
             AppConfig.ApplyAutoStart(_config.AutoStart);

@@ -30,6 +30,8 @@ namespace SanguoPlugin
             bool probeSamples = false;
             bool forceShow = false;
             string androidRewriterPath = null;
+            string floatingPreviewPath = null;
+            float floatingPreviewScale = 2f;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -50,6 +52,25 @@ namespace SanguoPlugin
                 {
                     androidRewriterPath = args[++i];
                 }
+                else if (string.Equals(a, "--render-floating", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    floatingPreviewPath = args[++i];
+                    float sc;
+                    if (i + 1 < args.Length && float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sc) && sc >= 1f && sc <= 4f)
+                    {
+                        floatingPreviewScale = sc;
+                        i++;
+                    }
+                }
+            }
+
+            if (floatingPreviewPath != null)
+            {
+                using (Bitmap sheet = FloatingButtonForm.RenderPreviewSheet(floatingPreviewScale))
+                {
+                    sheet.Save(floatingPreviewPath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                return 0;
             }
 
             if (selfTest)
@@ -127,6 +148,7 @@ namespace SanguoPlugin
                     c.AnchorMode = "Pinned";
                     c.PinnedX = 320;
                     c.PinnedY = 480;
+                    c.BarX = 0.25;
                     c.SaveTo(cfgFile);
 
                     AppConfig loaded = AppConfig.LoadFrom(cfgFile);
@@ -134,7 +156,24 @@ namespace SanguoPlugin
                     AssertEq("mock-placeholder-key", loaded.ApiKey, "key roundtrip");
                     AssertEq("Pinned", loaded.AnchorMode, "anchor mode");
                     AssertEq(320, loaded.PinnedX, "pinned x");
+                    AssertEq(0.25, loaded.BarX, "barX roundtrip");
                     AssertEq("Alt + Shift + S", AppConfig.FormatHotkey(loaded.HotkeyModifiers, loaded.HotkeyKey), "hotkey format");
+
+                    // Legacy JSON without BarX keeps default 0.85
+                    string legacyFile = Path.Combine(tmpDir, "legacy.json");
+                    File.WriteAllText(legacyFile, "{\"ApiUrl\":\"https://api.deepseek.com/chat/completions\",\"ApiKey\":\"mock\"}", Encoding.UTF8);
+                    AppConfig legacy = AppConfig.LoadFrom(legacyFile);
+                    AssertEq(AppConfig.DefaultBarX, legacy.BarX, "legacy config defaults BarX to 0.85");
+
+                    string zeroFile = Path.Combine(tmpDir, "zero.json");
+                    File.WriteAllText(zeroFile, "{\"BarX\":0}", Encoding.UTF8);
+                    AppConfig zero = AppConfig.LoadFrom(zeroFile);
+                    AssertEq(0.0, zero.BarX, "explicit BarX=0 preserved");
+
+                    AppConfig clamped = new AppConfig();
+                    clamped.BarX = 1.5;
+                    clamped.Normalize();
+                    AssertEq(1.0, clamped.BarX, "BarX > 1 clamped to 1.0");
                 }
                 finally
                 {
@@ -674,6 +713,255 @@ namespace SanguoPlugin
                 }
             });
 
+            test("Floating seal button renders per-pixel alpha in all states", delegate
+            {
+                bool[][] states = new bool[][]
+                {
+                    new bool[] { false, false, false },
+                    new bool[] { true, false, false },
+                    new bool[] { false, false, true },
+                    new bool[] { false, true, false }
+                };
+                foreach (bool[] s in states)
+                {
+                    using (Bitmap bmp = FloatingButtonForm.RenderSingleForTest(1.5f, s[0], s[1], s[2]))
+                    {
+                        AssertTrue(bmp.Width > 100 && bmp.Height > 40, "scaled size");
+                        AssertTrue(bmp.GetPixel(0, 0).A == 0, "corner transparent");
+                        AssertTrue(bmp.GetPixel(bmp.Width - 1, 0).A == 0, "top-right transparent");
+                        Color mid = bmp.GetPixel(bmp.Width / 2, bmp.Height / 2 - 2);
+                        AssertTrue(mid.A == 255, "plate opaque");
+                        int edgeSoft = 0;
+                        for (int x = 0; x < bmp.Width; x++)
+                        {
+                            byte a = bmp.GetPixel(x, bmp.Height - 2).A;
+                            if (a > 0 && a < 255) edgeSoft++;
+                        }
+                        AssertTrue(edgeSoft > 0, "soft shadow alpha present");
+                    }
+                }
+                using (Bitmap sheet = FloatingButtonForm.RenderPreviewSheet(1f))
+                {
+                    AssertTrue(sheet.Width > 400, "preview sheet");
+                }
+            });
+
+            test("EditorTracker SelectStableAnchor returns full horizontal track", delegate
+            {
+                Rectangle win = new Rectangle(100, 100, 1000, 800);
+                Rectangle uia = new Rectangle(200, 650, 500, 80);
+                Rectangle caret = new Rectangle(240, 670, 2, 16);
+                string src;
+
+                Rectangle r1 = EditorTracker.SelectStableAnchor(uia, win, caret, caret, false, "Edit", out src);
+                AssertEq("uia", src, "uia preferred over caret");
+                AssertEq(uia, r1, "full uia rect returned as horizontal track");
+
+                Rectangle rChat = EditorTracker.SelectStableAnchor(win, win, caret, Rectangle.Empty, true, "Window", out src);
+                AssertEq("chat-fallback", src, "chat window ignores live caret");
+                AssertEq(EditorTracker.ComputeChatInputTrack(win), rChat, "chat input track matches");
+
+                Rectangle rPane = EditorTracker.SelectStableAnchor(new Rectangle(100, 120, 980, 760), win, caret, Rectangle.Empty, false, "Document", out src);
+                AssertEq("uia-pane", src, "full-window editor uses uia-pane");
+                AssertEq(new Rectangle(116, 184, 948, 16), rPane, "pane track spans top inner width");
+
+                Rectangle rCaret = EditorTracker.SelectStableAnchor(Rectangle.Empty, win, caret, Rectangle.Empty, false, "none", out src);
+                AssertEq("caret", src, "caret fallback when no uia rect");
+                AssertEq(new Rectangle(124, 670, 952, 16), rCaret, "caret fallback uses window horizontal track");
+            });
+
+            test("EditorTracker StabilizeAnchor freezes jitter within same window", delegate
+            {
+                IntPtr h1 = new IntPtr(101);
+                IntPtr h2 = new IntPtr(202);
+                Rectangle w1 = new Rectangle(0, 0, 1000, 800);
+                Rectangle w1Moved = new Rectangle(50, 20, 1000, 800);
+                Rectangle prev = new Rectangle(200, 650, 500, 80);
+
+                AssertEq(prev, EditorTracker.StabilizeAnchor(h1, w1, prev, h1, w1, new Rectangle(24, 680, 952, 16), "caret"), "caret jump frozen");
+                AssertEq(prev, EditorTracker.StabilizeAnchor(h1, w1, prev, h1, w1, new Rectangle(210, 620, 490, 110), "uia"), "small uia growth frozen");
+
+                Rectangle farEdit = new Rectangle(200, 300, 500, 40);
+                AssertEq(farEdit, EditorTracker.StabilizeAnchor(h1, w1, prev, h1, w1, farEdit, "uia"), "switching to distant input follows");
+
+                Rectangle wideShift = new Rectangle(200, 650, 600, 80);
+                AssertEq(wideShift, EditorTracker.StabilizeAnchor(h1, w1, prev, h1, w1, wideShift, "uia"), "large width change updates rail");
+
+                Rectangle movedCand = new Rectangle(250, 670, 500, 80);
+                AssertEq(movedCand, EditorTracker.StabilizeAnchor(h1, w1, prev, h1, w1Moved, movedCand, "uia"), "window move updates anchor");
+                AssertEq(movedCand, EditorTracker.StabilizeAnchor(h1, w1, prev, h2, w1, movedCand, "caret"), "window switch updates anchor");
+            });
+
+            test("FloatingButtonForm ComputeTrackPosition locks Y and slides X", delegate
+            {
+                Rectangle work = new Rectangle(0, 0, 1920, 1040);
+                Rectangle track = new Rectangle(400, 600, 600, 120);
+                int minX, maxX;
+                Point p0 = FloatingButtonForm.ComputeTrackPosition(track, work, 0.0, 96, 42, 5, 3, 5, 7, 4, out minX, out maxX);
+                Point p85 = FloatingButtonForm.ComputeTrackPosition(track, work, 0.85, 96, 42, 5, 3, 5, 7, 4, out minX, out maxX);
+                Point p1 = FloatingButtonForm.ComputeTrackPosition(track, work, 1.0, 96, 42, 5, 3, 5, 7, 4, out minX, out maxX);
+
+                AssertEq(395, p0.X, "barX=0 aligns plate left to track.Left");
+                AssertEq(909, p1.X, "barX=1 aligns plate right to track.Right");
+                AssertTrue(p85.X > p0.X && p85.X < p1.X, "barX=0.85 sits between left and right");
+                AssertEq(p0.Y, p85.Y, "Y stays locked across barX");
+                AssertEq(p0.Y, p1.Y, "Y stays locked at right edge");
+                AssertEq(600 - 3 - 32 - 4, p0.Y, "plate bottom sits 4px above track.Top");
+
+                // High DPI scaled dimensions (1.5x)
+                Point pDpi = FloatingButtonForm.ComputeTrackPosition(track, work, 1.0, 144, 63, 8, 5, 8, 11, 6, out minX, out maxX);
+                AssertEq(600 - 5 - 47 - 6, pDpi.Y, "high DPI Y sits gap above track.Top");
+
+                // Narrow input box: minX == maxX
+                Rectangle narrow = new Rectangle(500, 600, 40, 28);
+                int nMin, nMax;
+                Point pNarrow = FloatingButtonForm.ComputeTrackPosition(narrow, work, 0.5, 96, 42, 5, 3, 5, 7, 4, out nMin, out nMax);
+                AssertEq(nMin, nMax, "narrow track collapses rail range");
+                AssertEq(nMin, pNarrow.X, "narrow track pins to collapsed X");
+
+                // Top screen edge clamping
+                Rectangle topTrack = new Rectangle(100, 10, 400, 30);
+                int tMin, tMax;
+                Point pTop = FloatingButtonForm.ComputeTrackPosition(topTrack, work, 0.5, 96, 42, 5, 3, 5, 7, 4, out tMin, out tMax);
+                AssertEq(4 - 3, pTop.Y, "Y clamps inside top working area");
+
+                // Right screen edge clamping
+                Rectangle edgeTrack = new Rectangle(1800, 600, 200, 40);
+                int eMin, eMax;
+                Point pEdge = FloatingButtonForm.ComputeTrackPosition(edgeTrack, work, 1.0, 96, 42, 5, 3, 5, 7, 4, out eMin, out eMax);
+                AssertEq(1920 - 96 - 4 + 5, pEdge.X, "X clamps inside right working area");
+            });
+
+            test("AppConfig Normalize heals abnormal follow offsets", delegate
+            {
+                AppConfig bad = new AppConfig();
+                bad.FollowOffsetX = 650;
+                bad.FollowOffsetY = -400;
+                bad.Normalize();
+                AssertEq(12, bad.FollowOffsetX, "extreme x healed");
+                AssertEq(-42, bad.FollowOffsetY, "extreme y healed");
+
+                AppConfig good = new AppConfig();
+                good.FollowOffsetX = 10;
+                good.FollowOffsetY = -40;
+                good.Normalize();
+                AssertEq(10, good.FollowOffsetX, "normal x preserved");
+                AssertEq(-40, good.FollowOffsetY, "normal y preserved");
+            });
+
+            test("AppConfig custom apps, quick compose & game silence defaults", delegate
+            {
+                AppConfig cfg = new AppConfig();
+                AssertTrue(cfg.PauseInFullscreenGame, "pause in fullscreen game default true");
+                AssertTrue(cfg.QuickComposeEnabled, "quick compose default true");
+                AssertEq(NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT, cfg.QuickComposeModifiers, "quick compose default mods");
+                AssertEq((int)Keys.Q, cfg.QuickComposeKey, "quick compose default key");
+
+                cfg.CustomSupportedApps.Add("wps.exe");
+                cfg.CustomSupportedApps.Add(" WPS ");
+                cfg.CustomSupportedApps.Add("");
+                cfg.CustomSupportedApps.Add("Notion.EXE");
+                cfg.Normalize();
+                AssertEq(2, cfg.CustomSupportedApps.Count, "dedup & trim custom apps");
+                AssertTrue(cfg.IsCustomAppSupported("wps"), "wps supported");
+                AssertTrue(cfg.IsCustomAppSupported("notion.exe"), "notion.exe supported");
+                AssertTrue(!cfg.ToggleCustomSupportedApp("WPS"), "toggle removes wps");
+                AssertTrue(!cfg.IsCustomAppSupported("wps"), "wps removed");
+                AssertTrue(cfg.ToggleCustomSupportedApp("Typora.exe"), "toggle adds Typora");
+                AssertTrue(cfg.IsCustomAppSupported("typora"), "typora added");
+
+                string tmpDir = Path.Combine(Path.GetTempPath(), "sanguo-cfg-custom-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    string file = Path.Combine(tmpDir, "config.json");
+                    cfg.SaveTo(file);
+                    AppConfig reloaded = AppConfig.LoadFrom(file);
+                    AssertTrue(reloaded.IsCustomAppSupported("notion"), "notion persisted");
+                    AssertTrue(reloaded.IsCustomAppSupported("typora"), "typora persisted");
+                    AssertTrue(reloaded.PauseInFullscreenGame, "game pause persisted");
+                }
+                finally
+                {
+                    try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
+                }
+            });
+
+            test("EditorTracker compact bottom (KOOK/OOPZ/YY/Slack) & custom app tracks", delegate
+            {
+                Rectangle kookWin = new Rectangle(100, 80, 1200, 860);
+                Rectangle compact = EditorTracker.ComputeCompactBottomTrack(kookWin);
+                AssertTrue(!compact.IsEmpty, "compact bottom track valid");
+                AssertEq(kookWin.Bottom - 72, compact.Top, "compact bottom sits near bottom bar");
+                AssertTrue(compact.Left > kookWin.Left + 200, "compact bottom skips left sidebars");
+                AssertTrue(compact.Right < kookWin.Right, "compact bottom stays inside window");
+
+                AssertTrue(EditorTracker.IsKnownChatApp("KOOK"), "KOOK built-in");
+                AssertTrue(EditorTracker.IsKnownChatApp("oopz.exe"), "OOPZ built-in");
+                AssertTrue(EditorTracker.IsKnownChatApp("YY"), "YY built-in");
+                AssertTrue(EditorTracker.IsKnownChatApp("Slack"), "Slack built-in");
+
+                string src;
+                Rectangle routedCompact = EditorTracker.SelectStableAnchor(Rectangle.Empty, kookWin, Rectangle.Empty, Rectangle.Empty, false, true, false, "Document", out src);
+                AssertEq("chat-compact", src, "compact chat routes to chat-compact");
+                AssertEq(compact, routedCompact, "compact track returned");
+
+                Rectangle customTrack = EditorTracker.ComputeCustomAppTrack(new Rectangle(50, 50, 800, 600));
+                AssertTrue(!customTrack.IsEmpty, "custom app track valid");
+                Rectangle routedCustom = EditorTracker.SelectStableAnchor(Rectangle.Empty, new Rectangle(50, 50, 800, 600), Rectangle.Empty, Rectangle.Empty, false, false, true, "Pane", out src);
+                AssertEq("custom-app", src, "custom app routes to custom-app");
+                AssertEq(customTrack, routedCustom, "custom app track returned");
+            });
+
+            test("EditorTracker game & borderless fullscreen detection", delegate
+            {
+                AssertTrue(EditorTracker.IsKnownGameProcess("cs2"), "cs2 blocked");
+                AssertTrue(EditorTracker.IsKnownGameProcess("VALORANT-Win64-Shipping.exe"), "valorant blocked");
+                AssertTrue(EditorTracker.IsKnownGameProcess("YuanShen"), "yuanshen blocked");
+                AssertTrue(!EditorTracker.IsKnownGameProcess("KOOK"), "KOOK not game");
+                AssertTrue(!EditorTracker.IsKnownGameProcess("Weixin"), "Weixin not game");
+
+                Rectangle mon = new Rectangle(0, 0, 1920, 1080);
+                AssertTrue(EditorTracker.IsBorderlessFullscreenWindow(mon, mon, false, "SomeGame"), "borderless fullscreen game detected");
+                AssertTrue(!EditorTracker.IsBorderlessFullscreenWindow(mon, mon, true, "SomeGame"), "window with caption not borderless fullscreen");
+                AssertTrue(!EditorTracker.IsBorderlessFullscreenWindow(mon, mon, false, "chrome"), "fullscreen chrome exempted");
+                AssertTrue(!EditorTracker.IsBorderlessFullscreenWindow(mon, mon, false, "KOOK"), "fullscreen KOOK exempted");
+                AssertTrue(!EditorTracker.IsBorderlessFullscreenWindow(mon, mon, false, "Weixin"), "fullscreen Weixin exempted");
+            });
+
+            test("TextReplacer.MaxAutoReplaceChars guard & QuickComposeForm headless lifecycle", delegate
+            {
+                AssertTrue(TextReplacer.MaxAutoReplaceChars >= 2000 && TextReplacer.MaxAutoReplaceChars <= 8000, "reasonable auto replace char limit");
+                AppConfig cfg = new AppConfig();
+                using (QuickComposeForm qc = new QuickComposeForm(cfg, null, null))
+                {
+                    AssertTrue(qc.InputTextBox != null, "quick compose textbox exists");
+                    AssertTrue(qc.TopMost, "quick compose is topmost");
+                }
+            });
+
+            test("FloatingButtonForm cached busy animation & ToastForm region disposal", delegate
+            {
+                using (FloatingButtonForm btn = new FloatingButtonForm())
+                {
+                    btn.IsBusy = true;
+                    btn.IsBusy = false;
+                }
+                using (Bitmap a = FloatingButtonForm.RenderSingleForTest(1.25f, false, true, false))
+                using (Bitmap b = FloatingButtonForm.RenderSingleForTest(1.25f, false, false, false))
+                {
+                    AssertEq(a.Width, b.Width, "cached dimensions match");
+                    AssertTrue(a.GetPixel(0, 0).A == 0 && b.GetPixel(0, 0).A == 0, "corners remain transparent");
+                }
+                using (ToastForm toast = new ToastForm())
+                {
+                    toast.Size = new Size(180, 34);
+                    toast.UpdateRoundRegion();
+                    toast.Size = new Size(260, 38);
+                    toast.UpdateRoundRegion();
+                    AssertTrue(toast.Region != null, "toast region active after resize");
+                }
+            });
+
             report.AppendLine(string.Format("Summary: {0} passed, {1} failed", passed, failures.Count));
             try
             {
@@ -805,7 +1093,7 @@ namespace SanguoPlugin
     internal sealed class MessageHostWindow : NativeWindow, IDisposable
     {
         private readonly uint _wakeMsg;
-        public event EventHandler HotkeyPressed;
+        public event Action<int> HotkeyPressed;
         public event EventHandler WakeRequested;
 
         public MessageHostWindow(uint wakeMsg)
@@ -819,8 +1107,8 @@ namespace SanguoPlugin
         {
             if (m.Msg == NativeMethods.WM_HOTKEY)
             {
-                EventHandler hdl = HotkeyPressed;
-                if (hdl != null) hdl(this, EventArgs.Empty);
+                Action<int> hdl = HotkeyPressed;
+                if (hdl != null) hdl(m.WParam.ToInt32());
                 return;
             }
             if (_wakeMsg != 0 && (uint)m.Msg == _wakeMsg)
@@ -841,6 +1129,7 @@ namespace SanguoPlugin
     internal sealed class SanguoAppContext : ApplicationContext
     {
         private const int HotkeyId = 1001;
+        private const int QuickComposeHotkeyId = 1002;
 
         private readonly AppConfig _config;
         private readonly Icon _appIcon;
@@ -848,14 +1137,18 @@ namespace SanguoPlugin
         private readonly MessageHostWindow _msgWindow;
         private readonly NotifyIcon _tray;
         private readonly ToolStripMenuItem _floatToggleItem;
+        private readonly ToolStripMenuItem _customAppItem;
         private readonly FloatingButtonForm _floatingBtn;
         private readonly ToastForm _toast;
         private readonly EditorTracker _tracker;
-        private readonly SettingsForm _settingsForm;
+        private SettingsForm _settingsForm;
+        private QuickComposeForm _quickComposeForm;
 
         private TrackedTarget _currentTarget;
         private CancellationTokenSource _activeCts;
         private bool _hotkeyRegistered;
+        private bool _quickComposeHotkeyRegistered;
+        private string _pendingToggleApp = string.Empty;
         private bool _disposed;
 
         public SanguoAppContext(uint wakeMsg, bool forceShow)
@@ -873,16 +1166,14 @@ namespace SanguoPlugin
             GC.KeepAlive(_uiInvoker.Handle);
 
             _msgWindow = new MessageHostWindow(wakeMsg);
-            _msgWindow.HotkeyPressed += delegate { TriggerRewriteOrCancel("hotkey"); };
+            _msgWindow.HotkeyPressed += OnHotkeyPressed;
             _msgWindow.WakeRequested += delegate { ShowSettingsWindow(); };
 
             _floatingBtn = new FloatingButtonForm();
             GC.KeepAlive(_floatingBtn.Handle);
-            _floatingBtn.SetAnchorModeLabel(string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase));
             _floatingBtn.RewriteOrCancelRequested += delegate { TriggerRewriteOrCancel("float"); };
             _floatingBtn.UndoRequested += delegate { TriggerRewriteOrCancel("undo"); };
             _floatingBtn.OpenSettingsRequested += delegate { ShowSettingsWindow(); };
-            _floatingBtn.ToggleAnchorModeRequested += delegate { ToggleAnchorMode(); };
             _floatingBtn.HideFloatingRequested += delegate
             {
                 _config.ShowFloatingButton = false;
@@ -891,15 +1182,10 @@ namespace SanguoPlugin
                 ShowToast("已隐藏悬浮钮（可从托盘或热键继续使用）");
             };
             _floatingBtn.ExitRequested += delegate { ExitApp(); };
-            _floatingBtn.PositionDragged += OnFloatingPositionDragged;
+            _floatingBtn.HorizontalPositionDragged += OnFloatingHorizontalDragged;
 
             _toast = new ToastForm();
             GC.KeepAlive(_toast.Handle);
-
-            _settingsForm = new SettingsForm(_config, _appIcon, delegate
-            {
-                SyncRuntimeState();
-            });
 
             _floatToggleItem = new ToolStripMenuItem("显示悬浮钮");
             _floatToggleItem.Click += delegate
@@ -909,26 +1195,31 @@ namespace SanguoPlugin
                 SyncRuntimeState();
             };
 
+            _customAppItem = new ToolStripMenuItem("将当前应用加入支持名单");
+            _customAppItem.Click += delegate { OnToggleCustomAppClick(); };
+
             ContextMenuStrip trayMenu = new ContextMenuStrip();
             ToolStripMenuItem openItem = new ToolStripMenuItem("打开配置与测试");
             openItem.Font = new Font(openItem.Font, FontStyle.Bold);
             openItem.Click += delegate { ShowSettingsWindow(); };
 
+            ToolStripMenuItem quickItem = new ToolStripMenuItem("打开古风快写条");
+            quickItem.Click += delegate { ShowQuickComposeWindow(); };
+
             ToolStripMenuItem triggerItem = new ToolStripMenuItem("立即改写当前输入框");
             triggerItem.Click += delegate { TriggerRewriteOrCancel("tray"); };
-
-            ToolStripMenuItem modeItem = new ToolStripMenuItem("切换跟随 / 固定位置");
-            modeItem.Click += delegate { ToggleAnchorMode(); };
 
             ToolStripMenuItem exitItem = new ToolStripMenuItem("退出");
             exitItem.Click += delegate { ExitApp(); };
 
             trayMenu.Items.Add(openItem);
+            trayMenu.Items.Add(quickItem);
             trayMenu.Items.Add(triggerItem);
             trayMenu.Items.Add(_floatToggleItem);
-            trayMenu.Items.Add(modeItem);
+            trayMenu.Items.Add(_customAppItem);
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add(exitItem);
+            trayMenu.Opening += delegate { RefreshCustomAppMenuItem(); };
 
             _tray = new NotifyIcon();
             _tray.Icon = _appIcon ?? SystemIcons.Application;
@@ -941,13 +1232,102 @@ namespace SanguoPlugin
             _tracker.TargetChanged += OnTargetChanged;
 
             SyncRuntimeState();
+            _tracker.InstallHooks();
             _tracker.Start();
-            DiagLog.Write("app start v" + AppConfig.AppVersion + " hotkeyReg=" + (_hotkeyRegistered ? "1" : "0") + " float=" + (_config.ShowFloatingButton ? "1" : "0"));
+            DiagLog.Write("app start v" + AppConfig.AppVersion + " hotkeyReg=" + (_hotkeyRegistered ? "1" : "0") + " qcReg=" + (_quickComposeHotkeyRegistered ? "1" : "0") + " float=" + (_config.ShowFloatingButton ? "1" : "0"));
 
             if (forceShow || string.IsNullOrEmpty(_config.ApiKey))
             {
                 ShowSettingsWindow();
             }
+        }
+
+        private void OnHotkeyPressed(int id)
+        {
+            if (id == QuickComposeHotkeyId)
+            {
+                ShowQuickComposeWindow();
+            }
+            else if (id == HotkeyId)
+            {
+                TriggerRewriteOrCancel("hotkey");
+            }
+        }
+
+        private void RefreshCustomAppMenuItem()
+        {
+            string proc = AppConfig.NormalizeProcessName(_tracker.LastExternalProcessName);
+            _pendingToggleApp = proc;
+            _customAppItem.Checked = false;
+
+            if (string.IsNullOrEmpty(proc) || string.Equals(proc, "SanguoPlugin", StringComparison.OrdinalIgnoreCase))
+            {
+                _customAppItem.Text = "将当前应用加入支持（请先切到目标软件）";
+                _customAppItem.Enabled = false;
+                return;
+            }
+            if (EditorTracker.IsKnownGameProcess(proc))
+            {
+                _customAppItem.Text = "游戏已启用安全静默：" + proc;
+                _customAppItem.Enabled = false;
+                return;
+            }
+            if (EditorTracker.IsKnownChatApp(proc))
+            {
+                _customAppItem.Text = "已内置支持：" + proc;
+                _customAppItem.Enabled = false;
+                return;
+            }
+            if (_config.IsCustomAppSupported(proc))
+            {
+                _customAppItem.Text = "从支持名单移除：" + proc;
+                _customAppItem.Checked = true;
+                _customAppItem.Enabled = true;
+            }
+            else
+            {
+                _customAppItem.Text = "将「" + proc + "」加入支持名单";
+                _customAppItem.Enabled = true;
+            }
+        }
+
+        private void OnToggleCustomAppClick()
+        {
+            string proc = AppConfig.NormalizeProcessName(_pendingToggleApp);
+            if (string.IsNullOrEmpty(proc)) return;
+            bool added = _config.ToggleCustomSupportedApp(proc);
+            _config.Save();
+            _tracker.SetCustomSupportedApps(_config.CustomSupportedApps);
+            _tracker.RequestProbe();
+            if (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.Visible)
+            {
+                _settingsForm.LoadConfigIntoUi();
+            }
+            ShowToast(added ? "已加入支持名单：" + proc : "已从支持名单移除：" + proc);
+        }
+
+        private SettingsForm EnsureSettingsForm()
+        {
+            if (_settingsForm == null || _settingsForm.IsDisposed)
+            {
+                _settingsForm = new SettingsForm(_config, _appIcon, delegate
+                {
+                    SyncRuntimeState();
+                });
+            }
+            return _settingsForm;
+        }
+
+        private QuickComposeForm EnsureQuickComposeForm()
+        {
+            if (_quickComposeForm == null || _quickComposeForm.IsDisposed)
+            {
+                _quickComposeForm = new QuickComposeForm(_config, _appIcon, delegate
+                {
+                    ShowSettingsWindow();
+                });
+            }
+            return _quickComposeForm;
         }
 
         private static Icon LoadAppIcon()
@@ -966,34 +1346,37 @@ namespace SanguoPlugin
         {
             IntPtr floatH = _floatingBtn.IsHandleCreated ? _floatingBtn.Handle : IntPtr.Zero;
             IntPtr toastH = _toast.IsHandleCreated ? _toast.Handle : IntPtr.Zero;
-            IntPtr settingsH = _settingsForm.IsHandleCreated ? _settingsForm.Handle : IntPtr.Zero;
-            IntPtr draftH = (_settingsForm.DraftTextBox != null && _settingsForm.DraftTextBox.IsHandleCreated)
+            IntPtr settingsH = (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.IsHandleCreated) ? _settingsForm.Handle : IntPtr.Zero;
+            IntPtr draftH = (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.DraftTextBox != null && _settingsForm.DraftTextBox.IsHandleCreated)
                 ? _settingsForm.DraftTextBox.Handle
                 : IntPtr.Zero;
-            _tracker.SetOwnHandles(floatH, toastH, settingsH, draftH);
+            IntPtr qcH = (_quickComposeForm != null && !_quickComposeForm.IsDisposed && _quickComposeForm.IsHandleCreated)
+                ? _quickComposeForm.Handle
+                : IntPtr.Zero;
+            _tracker.SetOwnHandles(floatH, toastH, settingsH, draftH, qcH);
         }
 
         private void SyncRuntimeState()
         {
             _floatToggleItem.Checked = _config.ShowFloatingButton;
-            bool isPinned = string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase);
-            _floatingBtn.SetAnchorModeLabel(isPinned);
+            _tracker.PauseInFullscreenGame = _config.PauseInFullscreenGame;
+            _tracker.SetCustomSupportedApps(_config.CustomSupportedApps);
             _tracker.Enabled = _config.ShowFloatingButton;
 
             if (!_config.ShowFloatingButton)
             {
                 _floatingBtn.HideQuietly();
             }
-            else if (isPinned && _config.PinnedX >= 0 && _config.PinnedY >= 0)
+            else if (_currentTarget != null && _currentTarget.Visible && !_currentTarget.AnchorRect.IsEmpty)
             {
-                _floatingBtn.ShowAtClamped(_config.PinnedX, _config.PinnedY, Rectangle.Empty);
+                _floatingBtn.ShowOnTrack(_currentTarget.AnchorRect, _config.BarX);
             }
 
-            RegisterOrUnregisterHotkey();
+            RegisterOrUnregisterHotkeys();
             UpdateOwnHandles();
         }
 
-        private void RegisterOrUnregisterHotkey()
+        private void RegisterOrUnregisterHotkeys()
         {
             if (_hotkeyRegistered)
             {
@@ -1010,40 +1393,33 @@ namespace SanguoPlugin
                     ShowToast("热键 " + AppConfig.FormatHotkey(_config.HotkeyModifiers, _config.HotkeyKey) + " 已被占用，请在设置中更换");
                 }
             }
+
+            if (_quickComposeHotkeyRegistered)
+            {
+                NativeMethods.UnregisterHotKey(_msgWindow.Handle, QuickComposeHotkeyId);
+                _quickComposeHotkeyRegistered = false;
+            }
+            if (_config.QuickComposeEnabled && _config.QuickComposeKey > 0)
+            {
+                int qmods = _config.QuickComposeModifiers | NativeMethods.MOD_NOREPEAT;
+                bool qok = NativeMethods.RegisterHotKey(_msgWindow.Handle, QuickComposeHotkeyId, qmods, (uint)_config.QuickComposeKey);
+                _quickComposeHotkeyRegistered = qok;
+                if (!qok)
+                {
+                    ShowToast("快写条热键 " + AppConfig.FormatHotkey(_config.QuickComposeModifiers, _config.QuickComposeKey) + " 已被占用，请在设置中更换");
+                }
+            }
         }
 
-        private void ToggleAnchorMode()
+        private void OnFloatingHorizontalDragged(double barX)
         {
-            bool nowPinned = !string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase);
-            _config.AnchorMode = nowPinned ? "Pinned" : "FollowInput";
-            if (nowPinned && _floatingBtn.Visible)
-            {
-                _config.PinnedX = _floatingBtn.Left;
-                _config.PinnedY = _floatingBtn.Top;
-            }
-            _config.Save();
-            SyncRuntimeState();
-            ShowToast(nowPinned ? "已切换为固定位置" : "已切换为智能跟随输入框");
-        }
-
-        private void OnFloatingPositionDragged(int xOrDx, int yOrDy, bool relativeToAnchor)
-        {
-            if (string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase))
-            {
-                _config.PinnedX = _floatingBtn.Left;
-                _config.PinnedY = _floatingBtn.Top;
-            }
-            else if (relativeToAnchor)
-            {
-                _config.FollowOffsetX = xOrDx;
-                _config.FollowOffsetY = yOrDy;
-            }
+            _config.BarX = barX;
             _config.Save();
         }
 
         private void OnTargetChanged(TrackedTarget target)
         {
-            if (_disposed || _settingsForm.IsDisposed) return;
+            if (_disposed) return;
             try
             {
                 _msgWindowHandleInvoke(delegate
@@ -1058,21 +1434,9 @@ namespace SanguoPlugin
                         return;
                     }
 
-                    bool isPinned = string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase);
-                    if (isPinned)
-                    {
-                        Rectangle work = Screen.PrimaryScreen.WorkingArea;
-                        int px = _config.PinnedX >= 0 ? _config.PinnedX : (work.Right - _floatingBtn.Width - 28);
-                        int py = _config.PinnedY >= 0 ? _config.PinnedY : (work.Bottom - _floatingBtn.Height - 96);
-                        _floatingBtn.ShowAtClamped(px, py, Rectangle.Empty);
-                        return;
-                    }
-
                     if (target != null && target.Visible && !target.AnchorRect.IsEmpty)
                     {
-                        int x = target.AnchorRect.Left + _config.FollowOffsetX;
-                        int y = target.AnchorRect.Top + _config.FollowOffsetY;
-                        _floatingBtn.ShowAtClamped(x, y, target.AnchorRect);
+                        _floatingBtn.ShowOnTrack(target.AnchorRect, _config.BarX);
                     }
                     else if (!_floatingBtn.IsBusy)
                     {
@@ -1112,17 +1476,25 @@ namespace SanguoPlugin
 
         private void ShowSettingsWindow()
         {
-            if (_settingsForm.IsDisposed) return;
-            _settingsForm.LoadConfigIntoUi();
-            if (!_settingsForm.Visible)
+            SettingsForm form = EnsureSettingsForm();
+            form.LoadConfigIntoUi();
+            if (!form.Visible)
             {
-                _settingsForm.Show();
+                form.Show();
             }
-            if (_settingsForm.WindowState == FormWindowState.Minimized)
+            if (form.WindowState == FormWindowState.Minimized)
             {
-                _settingsForm.WindowState = FormWindowState.Normal;
+                form.WindowState = FormWindowState.Normal;
             }
-            _settingsForm.Activate();
+            form.Activate();
+            UpdateOwnHandles();
+        }
+
+        private void ShowQuickComposeWindow()
+        {
+            if (_disposed) return;
+            QuickComposeForm qc = EnsureQuickComposeForm();
+            qc.ShowAndFocus();
             UpdateOwnHandles();
         }
 
@@ -1166,16 +1538,26 @@ namespace SanguoPlugin
             DiagLog.Write("trigger src=" + source + " fgCls=" + fgCls);
 
             // Fast path: inside our own SettingsForm draft box.
-            if (_settingsForm.Visible && _settingsForm.IsHandleCreated && fg == _settingsForm.Handle
+            if (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.Visible && _settingsForm.IsHandleCreated
+                && fg == _settingsForm.Handle && _settingsForm.DraftTextBox.Focused)
+            {
+                await RewriteOwnDraftBoxAsync(source == "undo");
+                return;
+            }
+
+            if (_currentTarget != null && _currentTarget.IsOwnDraftBox && _settingsForm != null && !_settingsForm.IsDisposed
                 && _settingsForm.DraftTextBox.Focused)
             {
                 await RewriteOwnDraftBoxAsync(source == "undo");
                 return;
             }
 
-            if (_currentTarget != null && _currentTarget.IsOwnDraftBox && _settingsForm.DraftTextBox.Focused)
+            // Zero-injection game guard: never call SendInput on games; open standalone QuickCompose bar instead.
+            if (EditorTracker.IsForegroundGameBlocked(fg, _config.PauseInFullscreenGame))
             {
-                await RewriteOwnDraftBoxAsync(source == "undo");
+                DiagLog.Write("trigger src=" + source + " route=game-quick-compose");
+                ShowQuickComposeWindow();
+                ShowToast("检测到游戏窗口，已启用安全快写条（只写剪贴板）");
                 return;
             }
 
@@ -1220,6 +1602,7 @@ namespace SanguoPlugin
 
         private async Task RewriteOwnDraftBoxAsync(bool undo)
         {
+            if (_settingsForm == null || _settingsForm.IsDisposed) return;
             TextBox tb = _settingsForm.DraftTextBox;
             bool hasSel = tb.SelectionLength > 0;
             string draft = hasSel ? tb.SelectedText : tb.Text;
@@ -1291,15 +1674,30 @@ namespace SanguoPlugin
                 NativeMethods.UnregisterHotKey(_msgWindow.Handle, HotkeyId);
                 _hotkeyRegistered = false;
             }
+            if (_quickComposeHotkeyRegistered)
+            {
+                NativeMethods.UnregisterHotKey(_msgWindow.Handle, QuickComposeHotkeyId);
+                _quickComposeHotkeyRegistered = false;
+            }
+            _tracker.UninstallHooks();
             _tracker.Stop();
             _tracker.Dispose();
             _tray.Visible = false;
             _tray.Dispose();
             _floatingBtn.Dispose();
             _toast.Dispose();
-            _settingsForm.AllowClose = true;
-            _settingsForm.Close();
-            _settingsForm.Dispose();
+            if (_quickComposeForm != null && !_quickComposeForm.IsDisposed)
+            {
+                _quickComposeForm.AllowClose = true;
+                _quickComposeForm.Close();
+                _quickComposeForm.Dispose();
+            }
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                _settingsForm.AllowClose = true;
+                _settingsForm.Close();
+                _settingsForm.Dispose();
+            }
             _msgWindow.Dispose();
             _uiInvoker.Dispose();
             ExitThread();

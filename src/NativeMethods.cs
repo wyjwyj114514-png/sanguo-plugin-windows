@@ -57,6 +57,25 @@ namespace SanguoPlugin
         // Monitor
         public const uint MONITOR_DEFAULTTONEAREST = 2;
 
+        // Window style
+        public const int GWL_STYLE = -16;
+        public const int WS_CAPTION = 0x00C00000;
+
+        // WinEvent hooks
+        public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        public const uint EVENT_SYSTEM_CAPTURESTART = 0x0008;
+        public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
+        public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+        public const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
+        public const uint EVENT_OBJECT_FOCUS = 0x8005;
+
+        // Process query
+        public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+        // User notification state
+        public const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
+
         // DPI awareness context
         public static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
 
@@ -162,12 +181,34 @@ namespace SanguoPlugin
         }
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
 
         [DllImport("user32.dll")]
         public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
 
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("shell32.dll")]
+        public static extern int SHQueryUserNotificationState(out int pquns);
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
@@ -257,6 +298,67 @@ namespace SanguoPlugin
                 }
             }
             return System.Windows.Forms.Screen.FromPoint(pt).WorkingArea;
+        }
+
+        public static Rectangle GetMonitorRectForWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return Rectangle.Empty;
+            IntPtr mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if (mon != IntPtr.Zero)
+            {
+                MONITORINFO mi = new MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                if (GetMonitorInfo(mon, ref mi))
+                {
+                    return mi.rcMonitor.ToRectangle();
+                }
+            }
+            return Rectangle.Empty;
+        }
+
+        public static bool IsD3dFullscreenActive()
+        {
+            try
+            {
+                int state;
+                int hr = SHQueryUserNotificationState(out state);
+                return hr == 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string GetProcessNameFast(uint pid)
+        {
+            if (pid == 0) return string.Empty;
+            IntPtr hProc = IntPtr.Zero;
+            try
+            {
+                hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                if (hProc == IntPtr.Zero) return string.Empty;
+                StringBuilder sb = new StringBuilder(512);
+                uint size = (uint)sb.Capacity;
+                if (!QueryFullProcessImageName(hProc, 0, sb, ref size) || size == 0)
+                {
+                    return string.Empty;
+                }
+                string fullPath = sb.ToString();
+                string fileName = System.IO.Path.GetFileNameWithoutExtension(fullPath);
+                return fileName ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+            finally
+            {
+                if (hProc != IntPtr.Zero)
+                {
+                    try { CloseHandle(hProc); } catch { }
+                }
+            }
         }
 
         public static void TryEnablePerMonitorDpi()

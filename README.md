@@ -4,7 +4,7 @@
 
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.x%20Built--in-512BD4)
-![Release](https://img.shields.io/badge/Release-v1.6.2-91271B)
+![Release](https://img.shields.io/badge/Release-v1.7-91271B)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
 ## 连点「三国」写成文章
@@ -18,9 +18,9 @@
 
 Windows：点浮钮或按 Alt + Q，拟稿时再点为取消。右键浮钮选「回退上一版」，或按住 Shift 点浮钮再松开。
 
-## 改写效果一览（与 Android v2.9.2 使用相同提示词）
+## 改写效果一览（与 Android v3.0 使用相同提示词）
 
-`SanguoRewriter.cs`、`Expansion.cs` 与 `CorpusBank.cs` 同安卓版 [sanguo-plugin-android](https://github.com/wyjwyj114514-png/sanguo-plugin-android) `v2.9.2` 同步系统提示词、84 集 94 原剧动态语感库（Style-RAG）、十二时辰/时长换算规则与输出清洗逻辑（系统提示词逐字校验，清洗逻辑使用相同用例测试）：
+`SanguoRewriter.cs`、`Expansion.cs` 与 `CorpusBank.cs` 同安卓版 [sanguo-plugin-android](https://github.com/wyjwyj114514-png/sanguo-plugin-android) `v3.0` 同步系统提示词、84 集 94 原剧动态语感库（Style-RAG）、十二时辰/时长换算规则与输出清洗逻辑（系统提示词逐字校验，清洗逻辑使用相同用例测试）：
 
 | 日常白话 | 改写后（v1.6 · 高文采强张力 94 老三国正剧风） |
 | :--- | :--- |
@@ -36,9 +36,12 @@ Windows：点浮钮或按 Alt + Q，拟稿时再点为取消。右键浮钮选�
 ## 核心特点
 
 - **输入法伴侣，保留搜狗 / 微软拼音**：不需要更换或魔改输入法，继续使用习惯的拼音词库；在可编辑输入框聚焦时自动于光标/框边浮现朱红金边 **三国** 悬浮钮。
-- **深度适配 QQNT（`QQ.exe`）、微信 4.x（`Weixin.exe`）与现代网页/Electron 输入框**：
+- **古风朱漆牌匾悬浮钮 + 水平滑轨**：逐像素透明抗锯齿、柔和投影、双线金框、隶书鎏金「三國」题字与宣纸右键菜单（含底板缓存与约 18 FPS 拟稿扫光）；统一贴在输入框上沿只允许水平滑动并按比例记忆位置。
+- **深度适配 QQNT（`QQ.exe`）、微信 4.x（`Weixin.exe`）、KOOK 与现代网页/Electron 输入框**：
   - 支持 Chromium/Electron `ProseMirror` / `contenteditable` 富文本输入框（识别 UIA `TextPattern.IsReadOnlyAttribute == false` 并从 `GetSelection()` 提取实时光标坐标，整框替换前重选 `Ctrl+A` 防止文本重复）；
-  - 兼容微信 4.x Qt5 薄光标（`Height=2px`）、分步发送带硬件扫描码的 `VK_LCONTROL` 组合键，并覆盖 QQ/微信/企业微信/钉钉/飞书/Telegram/Discord 主窗口兜底锚点。
+  - 兼容微信 4.x Qt5 薄光标（`Height=2px`）、分步发送带硬件扫描码的 `VK_LCONTROL` 组合键，覆盖微信/QQ/TIM/企微/钉钉/飞书高输入框与 `KOOK`/`OOPZ`/`YY`/`Slack`/`Discord`/`Telegram` 紧凑底栏，并提供托盘一键「将当前应用加入支持名单」。
+- **零注入游戏保护 + 独立古风快写条**：检测到已知游戏或全屏游戏时自动静默暂停后台追踪（0 干预、0 掉帧、绝不向游戏发送合成按键），并可按 `Alt + Shift + Q` 呼出独立古风快写条（只写剪贴板，切回游戏手动 `Ctrl+V`）。
+- **事件驱动轻量性能**：以 `SetWinEventHook` 事件驱动替代持续轮询，配合 UIA `CacheRequest`、PID 缓存、UIA 直读与自适应按键延时、防误触 4000 字上限及设置窗/快写条懒加载。
 - **不抢焦点、自动避让候选框与密码框**：悬浮钮使用 `WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW` 与 `WM_MOUSEACTIVATE → MA_NOACTIVATE`，点击不会打断原输入框焦点；通过 `UIAutomation` 跳过密码框，并自动避让搜狗 / 微软拼音候选窗。
 - **剪贴板快照保护，只改不发**：有选中文字时优先只改选中段，未选中时改写当前输入框全文；读写前后自动快照并恢复原有文本、RTF、HTML、文件列表与位图剪贴板内容，绝不发送 `Enter`。
 - **真·零依赖绿色单文件 `.exe`**：仅引用 Windows 系统内置的 `.NET Framework 4.x` 程序集（`约 173 KB`），免安装、免管理员权限、双击即用，常驻系统托盘，支持开机自启开关与便携式配置（同目录存在 `sanguo.config.json` 时优先读取，否则保存于 `%APPDATA%\SanguoPlugin\config.json`）。
@@ -50,7 +53,7 @@ Windows：点浮钮或按 Alt + Q，拟稿时再点为取消。右键浮钮选�
 flowchart LR
     A["用搜狗 / 微软拼音打完白话"] --> B["点击贴边「三国」悬浮钮<br/>或按下全局热键 Alt + Q"]
     B --> C["快照原剪贴板<br/>优先取选区 / 否则全选读取并立即还原剪贴板"]
-    C --> D["调用 OpenAI 兼容接口<br/>（逐字同步 Android v2.9.2 提示词与语感库）"]
+    C --> D["调用 OpenAI 兼容接口<br/>（逐字同步 Android v3.0 提示词与语感库）"]
     D --> E{"目标窗口未切换?"}
     E -- "是" --> F["再快照 → 写入台词 → Ctrl+V 粘贴<br/>不按回车 → 还原原剪贴板"]
     E -- "否" --> G["台词写入剪贴板并弹出不抢焦点提示"]
@@ -58,10 +61,10 @@ flowchart LR
 
 ## 快速上手
 
-1. 前往 [Releases](https://github.com/wyjwyj114514-png/sanguo-plugin-windows/releases) 下载 `sanguo-plugin-windows-v1.6.2.exe`（Windows 10/11，零依赖直接双击运行）。
+1. 前往 [Releases](https://github.com/wyjwyj114514-png/sanguo-plugin-windows/releases) 下载 `sanguo-plugin-windows-v1.7.exe`（Windows 10/11，零依赖直接双击运行）。
 2. 首次启动会自动弹出配置窗口，填入 API 接口地址、你的 API Key 和模型名（默认 `https://api.deepseek.com/chat/completions` 与 `deepseek-flash`），点击 **保存配置并生效**。
 3. 切到微信、QQ、浏览器、记事本等任意输入框打完白话：
-   - **方式 A**：直接点击输入框旁自动浮现的红色 **三国** 悬浮钮（可拖动调整相对偏移，右键可切换「智能跟随 / 固定位置」或隐藏）；
+   - **方式 A**：直接点击输入框上沿自动浮现的朱漆金边 **三國** 悬浮钮（可左右拖动调整水平位置，右键可回退上一版或隐藏）；
    - **方式 B**：按下全局热键（默认 `Alt + Q`，可在设置页自由录制修改）。
 4. 改写后的台词会自动替换留在输入框内，确认无误后再自己按发送。关闭配置窗口会最小化到系统托盘。
 
@@ -80,7 +83,7 @@ flowchart LR
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-产物输出在 `output\SanguoPlugin.exe` 与 `output\sanguo-plugin-windows-v1.6.2.exe`。运行内置自动化自检（含 Android v2.9.2 `SanguoRewriter.kt` 与 `Expansion.kt` 提示词逐字校验、`CorpusBank` 检索、配置读写、输出清洗、本地 HTTP 回路端到端请求与错误解析、`INPUT` 结构体 ABI、硬件扫描码、QQNT/微信 4.x 兜底锚点与离屏过滤、Qt5 薄光标、`TextPattern` 判空保护与悬浮钮非激活窗口样式）：
+产物输出在 `output\SanguoPlugin.exe` 与 `output\sanguo-plugin-windows-v1.7.exe`。运行内置自动化自检（含 Android v3.0 `SanguoRewriter.kt` 与 `Expansion.kt` 提示词逐字校验、`CorpusBank` 检索、配置读写、输出清洗、本地 HTTP 回路端到端请求与错误解析、`INPUT` 结构体 ABI、硬件扫描码、QQNT/微信 4.x/KOOK 轨道与游戏全屏检测、悬浮钮缓存渲染、快写条生命周期与水平滑轨测试）：
 
 ```powershell
 .\output\SanguoPlugin.exe --self-test --android-rewriter "..\sanguo-plugin-android\project\app\src\main\java\com\sanguo\plugin\SanguoRewriter.kt"
@@ -100,9 +103,10 @@ sanguo-plugin-windows/
     ├── AppConfig.cs           # 配置持久化、Endpoint 迁移、开机自启与热键格式化
     ├── CorpusBank.cs          # 94 版 84 集原剧高文采强张力语感库（Style-RAG）
     ├── Expansion.cs           # 弹性 1.5~2.2 倍渐进扩写、智能分段与单步回退
-    ├── SanguoRewriter.cs      # 与 Android v2.9.2 逐字一致的提示词、清洗与 HTTP 请求
-    ├── EditorTracker.cs       # 后台 UIAutomation 输入框跟踪与密码框/候选窗避让
-    ├── FloatingButtonForm.cs  # 不抢焦点的朱红金边「三国」悬浮钮
+    ├── SanguoRewriter.cs      # 与 Android v3.0 逐字一致的提示词、清洗与 HTTP 请求
+    ├── EditorTracker.cs       # WinEvent 事件驱动跟踪、UIA 缓存、KOOK/游戏静默与避让
+    ├── FloatingButtonForm.cs  # 不抢焦点的古风朱漆金边「三國」悬浮钮（水平滑轨 + 位图缓存）
+    ├── QuickComposeForm.cs    # 游戏安全独立古风快写条（只写剪贴板，绝不发送按键）
     ├── ToastForm.cs           # 不抢焦点的轻提示条
     ├── TextReplacer.cs        # 剪贴板快照保护与原地替换（只改不发）
     ├── SettingsForm.cs        # 配置、热键录制与快捷测试窗口

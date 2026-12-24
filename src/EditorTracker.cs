@@ -31,6 +31,12 @@ namespace SanguoPlugin
 
     internal sealed class EditorTracker : IDisposable
     {
+        private struct PidCacheEntry
+        {
+            public string Name;
+            public long TickMs;
+        }
+
         private static readonly HashSet<string> BlockedClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "Shell_TrayWnd",
@@ -53,7 +59,7 @@ namespace SanguoPlugin
             "LogonUI"
         };
 
-        private static readonly HashSet<string> KnownChatApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        private static readonly HashSet<string> KnownTallChatApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "Weixin",
             "WeChat",
@@ -62,10 +68,20 @@ namespace SanguoPlugin
             "WXWork",
             "DingTalk",
             "Feishu",
-            "Lark",
-            "Telegram",
-            "Discord"
+            "Lark"
         };
+
+        private static readonly HashSet<string> KnownCompactBottomChatApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "KOOK",
+            "OOPZ",
+            "YY",
+            "Slack",
+            "Discord",
+            "Telegram"
+        };
+
+        private static readonly HashSet<string> KnownChatApps = BuildKnownChatApps();
 
         private static readonly HashSet<string> KnownChatOrEditorProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -79,47 +95,236 @@ namespace SanguoPlugin
             "Lark",
             "Telegram",
             "Discord",
+            "KOOK",
+            "OOPZ",
+            "YY",
+            "Slack",
             "notepad",
             "Code",
             "Obsidian",
             "Typora"
         };
 
+        private static readonly HashSet<string> KnownGameProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "cs2",
+            "csgo",
+            "VALORANT-Win64-Shipping",
+            "VALORANT",
+            "League of Legends",
+            "YuanShen",
+            "GenshinImpact",
+            "StarRail",
+            "ZenlessZoneZero",
+            "TslGame",
+            "r5apex",
+            "NarakaBladepoint",
+            "DeltaForceClient-Win64-Shipping",
+            "Overwatch",
+            "dota2",
+            "FortniteClient-Win64-Shipping",
+            "EscapeFromTarkov",
+            "RainbowSix",
+            "cod",
+            "Minecraft.Windows",
+            "helldivers2",
+            "eldenring",
+            "b1-Win64-Shipping",
+            "GTA5",
+            "RDR2",
+            "Cyberpunk2077",
+            "PUBG",
+            "crossfire",
+            "DNF",
+            "Client-Win64-Shipping"
+        };
+
+        private static readonly HashSet<string> KnownNonGameFullscreenExempt = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "chrome",
+            "msedge",
+            "firefox",
+            "brave",
+            "opera",
+            "Code",
+            "devenv",
+            "KOOK",
+            "OOPZ",
+            "YY",
+            "Slack",
+            "Discord",
+            "Telegram",
+            "Weixin",
+            "WeChat",
+            "QQ",
+            "TIM",
+            "WXWork",
+            "DingTalk",
+            "Feishu",
+            "Lark",
+            "wps",
+            "et",
+            "wpp",
+            "WINWORD",
+            "EXCEL",
+            "POWERPNT",
+            "notepad",
+            "Obsidian",
+            "Typora",
+            "WindowsTerminal",
+            "SanguoPlugin"
+        };
+
+        private static readonly object PidCacheLock = new object();
+        private static readonly Dictionary<uint, PidCacheEntry> PidCache = new Dictionary<uint, PidCacheEntry>();
+        private const int PidCacheTtlMs = 60000;
+        private const int PidCacheMaxEntries = 128;
+
         private readonly int _ownProcessId;
         private readonly object _sync = new object();
+        private readonly AutoResetEvent _probeEvent = new AutoResetEvent(false);
+        private readonly HashSet<string> _customSupportedApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly List<IntPtr> _hooks = new List<IntPtr>();
+        private readonly NativeMethods.WinEventDelegate _winEventProc;
+
         private Thread _worker;
         private volatile bool _stopRequested;
         private volatile bool _enabled = true;
         private volatile bool _paused;
+        private volatile bool _pauseInFullscreenGame = true;
+        private volatile bool _probeRequested = true;
+        private volatile string _lastExternalProcessName = string.Empty;
+
         private IntPtr _floatingHwnd = IntPtr.Zero;
         private IntPtr _toastHwnd = IntPtr.Zero;
         private IntPtr _settingsHwnd = IntPtr.Zero;
         private IntPtr _ownDraftHwnd = IntPtr.Zero;
+        private IntPtr _quickComposeHwnd = IntPtr.Zero;
+
         private TrackedTarget _lastVisibleTarget;
         private DateTime _lastSeenUtc = DateTime.MinValue;
+        private bool _pendingGraceExpiry;
         private readonly TimeSpan _hideGrace = TimeSpan.FromMilliseconds(350);
+
+        private IntPtr _stableHwnd = IntPtr.Zero;
+        private Rectangle _stableWinRect = Rectangle.Empty;
+        private Rectangle _stableAnchor = Rectangle.Empty;
         private string _lastLogKey = string.Empty;
+
+        private bool _hasEmitted;
+        private bool _lastEmittedVisible;
+        private IntPtr _lastEmittedHwnd = IntPtr.Zero;
+        private Rectangle _lastEmittedAnchor = Rectangle.Empty;
+        private bool _lastEmittedOwnDraft;
 
         public event Action<TrackedTarget> TargetChanged;
 
         public EditorTracker()
         {
             _ownProcessId = Process.GetCurrentProcess().Id;
+            _winEventProc = new NativeMethods.WinEventDelegate(OnWinEvent);
+        }
+
+        private static HashSet<string> BuildKnownChatApps()
+        {
+            HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string s in KnownTallChatApps) set.Add(s);
+            foreach (string s in KnownCompactBottomChatApps) set.Add(s);
+            return set;
+        }
+
+        internal static bool IsKnownChatApp(string processName)
+        {
+            string norm = AppConfig.NormalizeProcessName(processName);
+            return norm.Length > 0 && KnownChatApps.Contains(norm);
+        }
+
+        public string LastExternalProcessName
+        {
+            get { return _lastExternalProcessName; }
         }
 
         public bool Enabled
         {
             get { return _enabled; }
-            set { _enabled = value; }
+            set
+            {
+                bool changed = (_enabled != value);
+                _enabled = value;
+                if (changed)
+                {
+                    ResetEmissionCache();
+                    if (value) RequestProbe();
+                    else _probeEvent.Set();
+                }
+            }
         }
 
         public bool Paused
         {
             get { return _paused; }
-            set { _paused = value; }
+            set
+            {
+                bool changed = (_paused != value);
+                _paused = value;
+                if (changed && !value && _enabled)
+                {
+                    RequestProbe();
+                }
+            }
+        }
+
+        public bool PauseInFullscreenGame
+        {
+            get { return _pauseInFullscreenGame; }
+            set
+            {
+                bool changed = (_pauseInFullscreenGame != value);
+                _pauseInFullscreenGame = value;
+                if (changed)
+                {
+                    ResetEmissionCache();
+                    RequestProbe();
+                }
+            }
+        }
+
+        public void SetCustomSupportedApps(IEnumerable<string> apps)
+        {
+            lock (_sync)
+            {
+                _customSupportedApps.Clear();
+                if (apps != null)
+                {
+                    foreach (string app in apps)
+                    {
+                        string norm = AppConfig.NormalizeProcessName(app);
+                        if (norm.Length > 0)
+                        {
+                            _customSupportedApps.Add(norm);
+                        }
+                    }
+                }
+            }
+            ResetEmissionCache();
+            RequestProbe();
+        }
+
+        private bool IsCustomSupportedApp(string processName)
+        {
+            if (string.IsNullOrEmpty(processName)) return false;
+            lock (_sync)
+            {
+                return _customSupportedApps.Contains(processName);
+            }
         }
 
         public void SetOwnHandles(IntPtr floatingHwnd, IntPtr toastHwnd, IntPtr settingsHwnd, IntPtr ownDraftHwnd)
+        {
+            SetOwnHandles(floatingHwnd, toastHwnd, settingsHwnd, ownDraftHwnd, IntPtr.Zero);
+        }
+
+        public void SetOwnHandles(IntPtr floatingHwnd, IntPtr toastHwnd, IntPtr settingsHwnd, IntPtr ownDraftHwnd, IntPtr quickComposeHwnd)
         {
             lock (_sync)
             {
@@ -127,23 +332,114 @@ namespace SanguoPlugin
                 _toastHwnd = toastHwnd;
                 _settingsHwnd = settingsHwnd;
                 _ownDraftHwnd = ownDraftHwnd;
+                _quickComposeHwnd = quickComposeHwnd;
             }
+        }
+
+        public void ResetEmissionCache()
+        {
+            lock (_sync)
+            {
+                _hasEmitted = false;
+            }
+        }
+
+        public void RequestProbe()
+        {
+            _probeRequested = true;
+            try
+            {
+                _probeEvent.Set();
+            }
+            catch
+            {
+            }
+        }
+
+        public void InstallHooks()
+        {
+            if (_hooks.Count > 0) return;
+            AddHook(NativeMethods.EVENT_SYSTEM_FOREGROUND, NativeMethods.EVENT_SYSTEM_FOREGROUND);
+            AddHook(NativeMethods.EVENT_SYSTEM_CAPTURESTART, NativeMethods.EVENT_SYSTEM_CAPTURESTART);
+            AddHook(NativeMethods.EVENT_SYSTEM_MOVESIZEEND, NativeMethods.EVENT_SYSTEM_MOVESIZEEND);
+            AddHook(NativeMethods.EVENT_SYSTEM_MINIMIZESTART, NativeMethods.EVENT_SYSTEM_MINIMIZEEND);
+            AddHook(NativeMethods.EVENT_OBJECT_FOCUS, NativeMethods.EVENT_OBJECT_FOCUS);
+        }
+
+        private void AddHook(uint eventMin, uint eventMax)
+        {
+            try
+            {
+                IntPtr h = NativeMethods.SetWinEventHook(
+                    eventMin,
+                    eventMax,
+                    IntPtr.Zero,
+                    _winEventProc,
+                    0,
+                    0,
+                    NativeMethods.WINEVENT_OUTOFCONTEXT);
+                if (h != IntPtr.Zero)
+                {
+                    _hooks.Add(h);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public void UninstallHooks()
+        {
+            for (int i = 0; i < _hooks.Count; i++)
+            {
+                try
+                {
+                    NativeMethods.UnhookWinEvent(_hooks[i]);
+                }
+                catch
+                {
+                }
+            }
+            _hooks.Clear();
+        }
+
+        private void OnWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+        {
+            if (_stopRequested || !_enabled || _paused) return;
+            IntPtr floatH;
+            IntPtr toastH;
+            lock (_sync)
+            {
+                floatH = _floatingHwnd;
+                toastH = _toastHwnd;
+            }
+            if (hwnd != IntPtr.Zero && (hwnd == floatH || hwnd == toastH)) return;
+            RequestProbe();
         }
 
         public void Start()
         {
             if (_worker != null) return;
             _stopRequested = false;
+            _probeRequested = true;
             _worker = new Thread(WorkerLoop);
             _worker.IsBackground = true;
             _worker.SetApartmentState(ApartmentState.MTA);
             _worker.Name = "SanguoEditorTracker";
             _worker.Start();
+            _probeEvent.Set();
         }
 
         public void Stop()
         {
             _stopRequested = true;
+            try
+            {
+                _probeEvent.Set();
+            }
+            catch
+            {
+            }
             Thread t = _worker;
             _worker = null;
             if (t != null && t.IsAlive)
@@ -155,20 +451,56 @@ namespace SanguoPlugin
         public void Dispose()
         {
             Stop();
+            UninstallHooks();
+            try
+            {
+                _probeEvent.Dispose();
+            }
+            catch
+            {
+            }
         }
 
         private void WorkerLoop()
         {
             while (!_stopRequested)
             {
+                int waitMs = Timeout.Infinite;
+                if (_enabled && !_paused && _pendingGraceExpiry)
+                {
+                    waitMs = 180;
+                }
+
+                if (!_probeRequested)
+                {
+                    try
+                    {
+                        _probeEvent.WaitOne(waitMs);
+                    }
+                    catch
+                    {
+                        if (_stopRequested) break;
+                    }
+                }
+
+                if (_stopRequested) break;
+                if (!_enabled || _paused)
+                {
+                    _probeRequested = false;
+                    _pendingGraceExpiry = false;
+                    continue;
+                }
+
+                // Coalesce rapid focus/foreground event bursts into a single probe.
+                if (_probeRequested)
+                {
+                    _probeRequested = false;
+                    Thread.Sleep(45);
+                    _probeRequested = false;
+                }
+
                 try
                 {
-                    if (!_enabled || _paused)
-                    {
-                        Thread.Sleep(180);
-                        continue;
-                    }
-
                     TrackedTarget next = ProbeCurrentTarget();
                     if (next != null)
                     {
@@ -176,7 +508,8 @@ namespace SanguoPlugin
                         {
                             _lastVisibleTarget = next;
                             _lastSeenUtc = DateTime.UtcNow;
-                            RaiseTargetChanged(next);
+                            _pendingGraceExpiry = false;
+                            EmitTargetIfChanged(next);
                         }
                         else
                         {
@@ -186,7 +519,15 @@ namespace SanguoPlugin
                             if (!withinGrace)
                             {
                                 _lastVisibleTarget = null;
-                                RaiseTargetChanged(next);
+                                _pendingGraceExpiry = false;
+                                _stableHwnd = IntPtr.Zero;
+                                _stableWinRect = Rectangle.Empty;
+                                _stableAnchor = Rectangle.Empty;
+                                EmitTargetIfChanged(next);
+                            }
+                            else
+                            {
+                                _pendingGraceExpiry = true;
                             }
                         }
                     }
@@ -194,12 +535,30 @@ namespace SanguoPlugin
                 catch
                 {
                 }
-                Thread.Sleep(160);
             }
         }
 
-        private void RaiseTargetChanged(TrackedTarget target)
+        private void EmitTargetIfChanged(TrackedTarget target)
         {
+            bool shouldEmit = false;
+            lock (_sync)
+            {
+                if (!_hasEmitted
+                    || _lastEmittedVisible != target.Visible
+                    || _lastEmittedHwnd != target.ForegroundHwnd
+                    || _lastEmittedAnchor != target.AnchorRect
+                    || _lastEmittedOwnDraft != target.IsOwnDraftBox)
+                {
+                    _hasEmitted = true;
+                    _lastEmittedVisible = target.Visible;
+                    _lastEmittedHwnd = target.ForegroundHwnd;
+                    _lastEmittedAnchor = target.AnchorRect;
+                    _lastEmittedOwnDraft = target.IsOwnDraftBox;
+                    shouldEmit = true;
+                }
+            }
+            if (!shouldEmit) return;
+
             Action<TrackedTarget> handler = TargetChanged;
             if (handler != null)
             {
@@ -233,6 +592,168 @@ namespace SanguoPlugin
             return false;
         }
 
+        internal static bool TryReadFocusedTextViaUia(out string selectedText, out string fullText)
+        {
+            selectedText = string.Empty;
+            fullText = string.Empty;
+            try
+            {
+                CacheRequest cr = new CacheRequest();
+                cr.Add(AutomationElement.IsPasswordProperty);
+                cr.Add(AutomationElement.IsEnabledProperty);
+                cr.Add(AutomationElement.ControlTypeProperty);
+                cr.Add(ValuePattern.Pattern);
+                cr.Add(ValuePattern.IsReadOnlyProperty);
+                cr.Add(TextPattern.Pattern);
+                cr.TreeScope = TreeScope.Element;
+
+                AutomationElement focused;
+                using (cr.Activate())
+                {
+                    focused = AutomationElement.FocusedElement;
+                }
+                if (focused == null) return false;
+
+                object isPwd = focused.GetCachedPropertyValue(AutomationElement.IsPasswordProperty, true);
+                if (isPwd is bool && (bool)isPwd) return false;
+
+                object enabledObj = focused.GetCachedPropertyValue(AutomationElement.IsEnabledProperty, true);
+                if (enabledObj is bool && !((bool)enabledObj)) return false;
+
+                object vpObj;
+                if (focused.TryGetCachedPattern(ValuePattern.Pattern, out vpObj))
+                {
+                    ValuePattern vp = vpObj as ValuePattern;
+                    if (vp != null && vp.Cached.IsReadOnly) return false;
+                }
+
+                object tpObj;
+                if (focused.TryGetCachedPattern(TextPattern.Pattern, out tpObj))
+                {
+                    TextPattern tp = tpObj as TextPattern;
+                    if (tp != null && IsTextPatternEditable(tp))
+                    {
+                        try
+                        {
+                            System.Windows.Automation.Text.TextPatternRange[] sels = tp.GetSelection();
+                            if (sels != null && sels.Length > 0)
+                            {
+                                string s = sels[0].GetText(4096);
+                                if (!string.IsNullOrEmpty(s))
+                                {
+                                    selectedText = s;
+                                    return true;
+                                }
+                            }
+                        }
+                        catch
+                        {
+                        }
+                        string doc = tp.DocumentRange.GetText(4096);
+                        if (!string.IsNullOrEmpty(doc))
+                        {
+                            fullText = doc;
+                            return true;
+                        }
+                    }
+                }
+
+                if (vpObj != null)
+                {
+                    ValuePattern vp = vpObj as ValuePattern;
+                    if (vp != null && !vp.Cached.IsReadOnly)
+                    {
+                        ControlType ct = focused.Cached.ControlType;
+                        if (ct == ControlType.Edit || ct == ControlType.Document)
+                        {
+                            string val = vp.Current.Value;
+                            if (!string.IsNullOrEmpty(val))
+                            {
+                                fullText = val;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        private static CacheRequest CreateFocusCacheRequest()
+        {
+            CacheRequest cr = new CacheRequest();
+            cr.Add(AutomationElement.IsPasswordProperty);
+            cr.Add(AutomationElement.IsEnabledProperty);
+            cr.Add(AutomationElement.ControlTypeProperty);
+            cr.Add(AutomationElement.BoundingRectangleProperty);
+            cr.Add(AutomationElement.HasKeyboardFocusProperty);
+            cr.Add(ValuePattern.Pattern);
+            cr.Add(ValuePattern.IsReadOnlyProperty);
+            cr.Add(TextPattern.Pattern);
+            cr.TreeScope = TreeScope.Element;
+            return cr;
+        }
+
+        internal static bool IsKnownGameProcess(string procName)
+        {
+            string norm = AppConfig.NormalizeProcessName(procName);
+            return norm.Length > 0 && KnownGameProcesses.Contains(norm);
+        }
+
+        internal static bool IsBorderlessFullscreenWindow(Rectangle winRect, Rectangle monitorRect, bool hasCaption, string procName)
+        {
+            if (winRect.IsEmpty || monitorRect.IsEmpty) return false;
+            if (hasCaption) return false;
+            string norm = AppConfig.NormalizeProcessName(procName);
+            if (norm.Length > 0 && KnownNonGameFullscreenExempt.Contains(norm)) return false;
+            return winRect.Left <= monitorRect.Left + 2
+                && winRect.Top <= monitorRect.Top + 2
+                && winRect.Right >= monitorRect.Right - 2
+                && winRect.Bottom >= monitorRect.Bottom - 2;
+        }
+
+        public static bool IsForegroundGameBlocked(IntPtr fg, bool pauseInFullscreenGame)
+        {
+            if (fg == IntPtr.Zero) return false;
+            uint pid;
+            NativeMethods.GetWindowThreadProcessId(fg, out pid);
+            if (pid == 0) return false;
+
+            string procName = GetProcessNameCached(pid);
+            if (IsKnownGameProcess(procName))
+            {
+                return true;
+            }
+            if (!pauseInFullscreenGame)
+            {
+                return false;
+            }
+            if (KnownNonGameFullscreenExempt.Contains(procName))
+            {
+                return false;
+            }
+            if (NativeMethods.IsD3dFullscreenActive())
+            {
+                return true;
+            }
+
+            NativeMethods.RECT fgRect;
+            if (NativeMethods.GetWindowRect(fg, out fgRect))
+            {
+                Rectangle winRect = fgRect.ToRectangle();
+                Rectangle monRect = NativeMethods.GetMonitorRectForWindow(fg);
+                bool hasCaption = (NativeMethods.GetWindowLong(fg, NativeMethods.GWL_STYLE) & NativeMethods.WS_CAPTION) == NativeMethods.WS_CAPTION;
+                if (IsBorderlessFullscreenWindow(winRect, monRect, hasCaption, procName))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private TrackedTarget ProbeCurrentTarget()
         {
             IntPtr fg = NativeMethods.GetForegroundWindow();
@@ -245,18 +766,24 @@ namespace SanguoPlugin
             IntPtr toastHwnd;
             IntPtr settingsHwnd;
             IntPtr ownDraftHwnd;
+            IntPtr quickComposeHwnd;
             lock (_sync)
             {
                 floatingHwnd = _floatingHwnd;
                 toastHwnd = _toastHwnd;
                 settingsHwnd = _settingsHwnd;
                 ownDraftHwnd = _ownDraftHwnd;
+                quickComposeHwnd = _quickComposeHwnd;
             }
 
             // Clicking our own non-activating overlays keeps previous target alive.
             if (fg == floatingHwnd || fg == toastHwnd)
             {
                 return null;
+            }
+            if (quickComposeHwnd != IntPtr.Zero && fg == quickComposeHwnd)
+            {
+                return new TrackedTarget();
             }
 
             uint pid;
@@ -278,15 +805,20 @@ namespace SanguoPlugin
                     NativeMethods.RECT r;
                     if (NativeMethods.GetWindowRect(ownDraftHwnd, out r) && r.Width > 0 && r.Height > 0)
                     {
-                        Rectangle caretRect = GetCaretScreenRect(hasGui, gui);
-                        Rectangle anchor = caretRect.IsEmpty ? r.ToRectangle() : caretRect;
+                        NativeMethods.RECT sr;
+                        Rectangle settingsRect = NativeMethods.GetWindowRect(fg, out sr) ? sr.ToRectangle() : r.ToRectangle();
+                        Rectangle rawTrack = r.ToRectangle();
+                        Rectangle anchor = StabilizeAnchor(_stableHwnd, _stableWinRect, _stableAnchor, fg, settingsRect, rawTrack, "uia");
+                        _stableHwnd = fg;
+                        _stableWinRect = settingsRect;
+                        _stableAnchor = anchor;
                         TrackedTarget ownTarget = new TrackedTarget();
                         ownTarget.Visible = true;
                         ownTarget.ForegroundHwnd = fg;
-                        ownTarget.AnchorRect = NudgeAroundImeCandidate(anchor);
+                        ownTarget.AnchorRect = anchor;
                         ownTarget.IsOwnDraftBox = true;
                         ownTarget.ProcessName = "SanguoPlugin";
-                        ownTarget.HasLiveCaret = !caretRect.IsEmpty;
+                        ownTarget.HasLiveCaret = false;
                         return ownTarget;
                     }
                 }
@@ -299,7 +831,7 @@ namespace SanguoPlugin
                 return new TrackedTarget();
             }
 
-            string procName = GetProcessNameSafe((int)pid);
+            string procName = GetProcessNameCached(pid);
             if (BlockedProcesses.Contains(procName))
             {
                 return new TrackedTarget();
@@ -311,9 +843,18 @@ namespace SanguoPlugin
                 return null;
             }
 
-            Rectangle liveCaret = GetCaretScreenRect(hasGui, gui);
-            bool hasLiveCaret = !liveCaret.IsEmpty;
-            bool isChatApp = KnownChatApps.Contains(procName);
+            if (!string.IsNullOrEmpty(procName))
+            {
+                _lastExternalProcessName = procName;
+            }
+
+            // Zero-injection game/fullscreen protection: bail out BEFORE any UIA RPC call.
+            if (IsForegroundGameBlocked(fg, _pauseInFullscreenGame))
+            {
+                LogTransition(procName, cls, false, false, "game-paused", "none", false);
+                return new TrackedTarget();
+            }
+
             Rectangle winRect = Rectangle.Empty;
             NativeMethods.RECT fgRect;
             if (NativeMethods.GetWindowRect(fg, out fgRect))
@@ -322,9 +863,16 @@ namespace SanguoPlugin
             }
             if (!IsValidScreenRect(winRect))
             {
-                LogTransition(procName, cls, hasLiveCaret, false, "minimized", "none", false);
+                LogTransition(procName, cls, false, false, "minimized", "none", false);
                 return new TrackedTarget();
             }
+
+            Rectangle liveCaret = GetCaretScreenRect(hasGui, gui);
+            bool hasLiveCaret = !liveCaret.IsEmpty;
+            bool isTallChat = KnownTallChatApps.Contains(procName);
+            bool isCompactChat = KnownCompactBottomChatApps.Contains(procName);
+            bool isChatApp = isTallChat || isCompactChat;
+            bool isCustomApp = IsCustomSupportedApp(procName);
 
             bool editable = false;
             bool blockedByPassword = false;
@@ -335,10 +883,15 @@ namespace SanguoPlugin
 
             try
             {
-                AutomationElement focused = AutomationElement.FocusedElement;
+                CacheRequest cr = CreateFocusCacheRequest();
+                AutomationElement focused;
+                using (cr.Activate())
+                {
+                    focused = AutomationElement.FocusedElement;
+                }
                 if (focused != null)
                 {
-                    object isPwd = focused.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true);
+                    object isPwd = focused.GetCachedPropertyValue(AutomationElement.IsPasswordProperty, true);
                     if (isPwd is bool && (bool)isPwd)
                     {
                         blockedByPassword = true;
@@ -346,7 +899,7 @@ namespace SanguoPlugin
                         return new TrackedTarget();
                     }
 
-                    object enabledObj = focused.GetCurrentPropertyValue(AutomationElement.IsEnabledProperty, true);
+                    object enabledObj = focused.GetCachedPropertyValue(AutomationElement.IsEnabledProperty, true);
                     bool isEnabled = !(enabledObj is bool) || (bool)enabledObj;
                     if (!isEnabled)
                     {
@@ -354,28 +907,21 @@ namespace SanguoPlugin
                         return new TrackedTarget();
                     }
 
-                    ControlType ct = focused.Current.ControlType;
+                    ControlType ct = focused.Cached.ControlType;
                     if (ct != null) ctName = ct.ProgrammaticName.Replace("ControlType.", string.Empty);
-                    bool isReadOnly = IsElementReadOnly(focused);
 
-                    bool hasTextPat = false;
-                    object textPatObj;
-                    TextPattern tp = null;
-                    if (focused.TryGetCurrentPattern(TextPattern.Pattern, out textPatObj))
+                    bool isReadOnly = false;
+                    object valPatObj;
+                    if (focused.TryGetCachedPattern(ValuePattern.Pattern, out valPatObj))
                     {
-                        tp = textPatObj as TextPattern;
-                        hasTextPat = (tp != null);
-                    }
-                    if (tp != null)
-                    {
-                        textPatEditable = IsTextPatternEditable(tp);
-                        if (textPatEditable)
+                        ValuePattern vp = valPatObj as ValuePattern;
+                        if (vp != null && vp.Cached.IsReadOnly)
                         {
-                            textCaret = GetTextPatternCaretRect(tp);
+                            isReadOnly = true;
                         }
                     }
 
-                    Rect br = focused.Current.BoundingRectangle;
+                    Rect br = focused.Cached.BoundingRectangle;
                     if (!br.IsEmpty && !double.IsInfinity(br.Width) && !double.IsInfinity(br.Height)
                         && br.Width >= 24 && br.Height >= 14)
                     {
@@ -383,6 +929,23 @@ namespace SanguoPlugin
                         if (IsValidScreenRect(candidate))
                         {
                             uiaRect = candidate;
+                        }
+                    }
+
+                    bool hasTextPat = false;
+                    object textPatObj;
+                    TextPattern tp = null;
+                    if (focused.TryGetCachedPattern(TextPattern.Pattern, out textPatObj))
+                    {
+                        tp = textPatObj as TextPattern;
+                        hasTextPat = (tp != null);
+                    }
+                    if (tp != null)
+                    {
+                        textPatEditable = IsTextPatternEditable(tp);
+                        if (textPatEditable && uiaRect.IsEmpty)
+                        {
+                            textCaret = GetTextPatternCaretRect(tp);
                         }
                     }
 
@@ -399,8 +962,8 @@ namespace SanguoPlugin
                     {
                         editable = true;
                     }
-                    else if (!isReadOnly && KnownChatOrEditorProcesses.Contains(procName)
-                        && ((hasLiveCaret) || (uiaRect.Width >= 60 && uiaRect.Height >= 16 && focused.Current.HasKeyboardFocus)))
+                    else if (!isReadOnly && (KnownChatOrEditorProcesses.Contains(procName) || isCustomApp)
+                        && ((hasLiveCaret) || (uiaRect.Width >= 60 && uiaRect.Height >= 16 && focused.Cached.HasKeyboardFocus)))
                     {
                         if (ct == ControlType.Edit || ct == ControlType.Document || ct == ControlType.Custom
                             || ct == ControlType.Pane || (ct == ControlType.Group && hasTextPat)
@@ -413,7 +976,7 @@ namespace SanguoPlugin
             }
             catch
             {
-                if (hasLiveCaret && KnownChatOrEditorProcesses.Contains(procName))
+                if (hasLiveCaret && (KnownChatOrEditorProcesses.Contains(procName) || isCustomApp))
                 {
                     editable = true;
                 }
@@ -424,8 +987,10 @@ namespace SanguoPlugin
                 editable = true;
             }
 
-            bool isMainChatWindow = isChatApp && IsValidScreenRect(winRect) && winRect.Width >= 500 && winRect.Height >= 400;
-            if (!blockedByPassword && !editable && isMainChatWindow)
+            bool isMainTallChat = isTallChat && IsValidScreenRect(winRect) && winRect.Width >= 500 && winRect.Height >= 400;
+            bool isMainCompactChat = isCompactChat && IsValidScreenRect(winRect) && winRect.Width >= 500 && winRect.Height >= 360;
+            bool isMainCustomApp = isCustomApp && IsValidScreenRect(winRect) && winRect.Width >= 320 && winRect.Height >= 220;
+            if (!blockedByPassword && !editable && (isMainTallChat || isMainCompactChat || isMainCustomApp))
             {
                 editable = true;
             }
@@ -436,49 +1001,19 @@ namespace SanguoPlugin
                 return new TrackedTarget();
             }
 
-            Rectangle chosenAnchor = Rectangle.Empty;
-            string anchorSrc = "none";
-            if (hasLiveCaret && IsValidScreenRect(liveCaret))
-            {
-                chosenAnchor = liveCaret;
-                anchorSrc = "caret";
-            }
-            else if (IsValidScreenRect(textCaret))
-            {
-                chosenAnchor = textCaret;
-                anchorSrc = "uia-caret";
-            }
-            else if (IsValidScreenRect(uiaRect) && uiaRect.Height < winRect.Height * 0.75)
-            {
-                if (uiaRect.Width >= 260 && uiaRect.Height >= 60)
-                {
-                    // Multi-line chat input (e.g., QQNT ProseMirror 836x149): sit at top-right edge to avoid emoji toolbar.
-                    chosenAnchor = new Rectangle(uiaRect.Right - 96, uiaRect.Top, 2, 16);
-                }
-                else
-                {
-                    chosenAnchor = new Rectangle(uiaRect.Left + 16, uiaRect.Top, Math.Max(4, uiaRect.Width - 16), uiaRect.Height);
-                }
-                anchorSrc = "uia";
-            }
-            else if (isMainChatWindow)
-            {
-                chosenAnchor = ComputeChatFallbackAnchor(winRect);
-                anchorSrc = "chat-fallback";
-            }
-            else
-            {
-                LogTransition(procName, cls, hasLiveCaret, false, "no-anchor", ctName, textPatEditable);
-                return new TrackedTarget();
-            }
+            string anchorSrc;
+            Rectangle chosenAnchor = SelectStableAnchor(uiaRect, winRect, liveCaret, textCaret, isMainTallChat, isMainCompactChat, isMainCustomApp, ctName, out anchorSrc);
 
             if (chosenAnchor.IsEmpty)
             {
-                LogTransition(procName, cls, hasLiveCaret, false, "empty-anchor", ctName, textPatEditable);
+                LogTransition(procName, cls, hasLiveCaret, false, anchorSrc == "no-anchor" ? "no-anchor" : "empty-anchor", ctName, textPatEditable);
                 return new TrackedTarget();
             }
 
-            chosenAnchor = NudgeAroundImeCandidate(chosenAnchor);
+            chosenAnchor = StabilizeAnchor(_stableHwnd, _stableWinRect, _stableAnchor, fg, winRect, chosenAnchor, anchorSrc);
+            _stableHwnd = fg;
+            _stableWinRect = winRect;
+            _stableAnchor = chosenAnchor;
             LogTransition(procName, cls, hasLiveCaret, true, anchorSrc, ctName, textPatEditable);
 
             TrackedTarget result = new TrackedTarget();
@@ -620,26 +1155,6 @@ namespace SanguoPlugin
             return new Rectangle(pt.X, pt.Y, w, h);
         }
 
-        private static bool IsElementReadOnly(AutomationElement el)
-        {
-            try
-            {
-                object patObj;
-                if (el.TryGetCurrentPattern(ValuePattern.Pattern, out patObj))
-                {
-                    ValuePattern vp = patObj as ValuePattern;
-                    if (vp != null && vp.Current.IsReadOnly)
-                    {
-                        return true;
-                    }
-                }
-            }
-            catch
-            {
-            }
-            return false;
-        }
-
         private static bool IsImeWindowClass(string cls)
         {
             if (string.IsNullOrEmpty(cls)) return false;
@@ -650,65 +1165,175 @@ namespace SanguoPlugin
                 || string.Equals(cls, "IME", StringComparison.OrdinalIgnoreCase);
         }
 
+        internal static Rectangle ComputeChatInputTrack(Rectangle windowRect)
+        {
+            if (!IsValidScreenRect(windowRect)) return Rectangle.Empty;
+            if (windowRect.Width < 500 || windowRect.Height < 400) return Rectangle.Empty;
+            int left = windowRect.Left + Math.Min(340, (int)Math.Round(windowRect.Width * 0.34));
+            int right = windowRect.Right - 16;
+            if (right - left < 120) left = Math.Max(windowRect.Left + 24, right - 120);
+            int top = Math.Max(windowRect.Top + 60, windowRect.Bottom - 165);
+            return new Rectangle(left, top, Math.Max(2, right - left), 16);
+        }
+
+        internal static Rectangle ComputeCompactBottomTrack(Rectangle windowRect)
+        {
+            if (!IsValidScreenRect(windowRect)) return Rectangle.Empty;
+            if (windowRect.Width < 500 || windowRect.Height < 360) return Rectangle.Empty;
+            int left = windowRect.Left + Math.Min(380, (int)Math.Round(windowRect.Width * 0.30));
+            int right = windowRect.Right - 20;
+            if (right - left < 120) left = Math.Max(windowRect.Left + 24, right - 120);
+            int top = Math.Max(windowRect.Top + 60, windowRect.Bottom - 72);
+            return new Rectangle(left, top, Math.Max(2, right - left), 16);
+        }
+
+        internal static Rectangle ComputeCustomAppTrack(Rectangle windowRect)
+        {
+            if (!IsValidScreenRect(windowRect)) return Rectangle.Empty;
+            if (windowRect.Width < 320 || windowRect.Height < 220) return Rectangle.Empty;
+            int left = windowRect.Left + 32;
+            int right = windowRect.Right - 32;
+            if (right - left < 100)
+            {
+                left = windowRect.Left + 16;
+                right = Math.Max(left + 2, windowRect.Right - 16);
+            }
+            int top = Math.Max(windowRect.Top + 60, windowRect.Bottom - 84);
+            return new Rectangle(left, top, Math.Max(2, right - left), 16);
+        }
+
+        internal static Rectangle SelectStableAnchor(Rectangle uiaRect, Rectangle winRect, Rectangle liveCaret, Rectangle textCaret, bool isMainChatWindow, string controlTypeName, out string anchorSrc)
+        {
+            return SelectStableAnchor(uiaRect, winRect, liveCaret, textCaret, isMainChatWindow, false, false, controlTypeName, out anchorSrc);
+        }
+
+        internal static Rectangle SelectStableAnchor(Rectangle uiaRect, Rectangle winRect, Rectangle liveCaret, Rectangle textCaret, bool isMainTallChat, bool isMainCompactChat, bool isMainCustomApp, string controlTypeName, out string anchorSrc)
+        {
+            bool uiaInvalidOrWhole = !IsValidScreenRect(uiaRect)
+                || (IsValidScreenRect(winRect) && uiaRect.Height >= winRect.Height * 0.75)
+                || string.Equals(controlTypeName, "Window", StringComparison.OrdinalIgnoreCase);
+
+            if (isMainTallChat && uiaInvalidOrWhole)
+            {
+                anchorSrc = "chat-fallback";
+                return ComputeChatInputTrack(winRect);
+            }
+            if (isMainCompactChat && uiaInvalidOrWhole)
+            {
+                anchorSrc = "chat-compact";
+                return ComputeCompactBottomTrack(winRect);
+            }
+            if (IsValidScreenRect(uiaRect))
+            {
+                if (!IsValidScreenRect(winRect) || uiaRect.Height < winRect.Height * 0.75)
+                {
+                    anchorSrc = "uia";
+                    return uiaRect;
+                }
+                if (isMainCustomApp)
+                {
+                    anchorSrc = "custom-app";
+                    return ComputeCustomAppTrack(winRect);
+                }
+                anchorSrc = "uia-pane";
+                return new Rectangle(uiaRect.Left + 16, uiaRect.Top + 64, Math.Max(2, uiaRect.Width - 32), 16);
+            }
+            if (isMainTallChat)
+            {
+                anchorSrc = "chat-fallback";
+                return ComputeChatInputTrack(winRect);
+            }
+            if (isMainCompactChat)
+            {
+                anchorSrc = "chat-compact";
+                return ComputeCompactBottomTrack(winRect);
+            }
+            if (IsValidScreenRect(liveCaret))
+            {
+                anchorSrc = "caret";
+                if (IsValidScreenRect(winRect))
+                {
+                    int left = winRect.Left + 24;
+                    int right = Math.Max(left + 2, winRect.Right - 24);
+                    return new Rectangle(left, liveCaret.Top, right - left, liveCaret.Height);
+                }
+                return liveCaret;
+            }
+            if (IsValidScreenRect(textCaret))
+            {
+                anchorSrc = "uia-caret";
+                if (IsValidScreenRect(winRect))
+                {
+                    int left = winRect.Left + 24;
+                    int right = Math.Max(left + 2, winRect.Right - 24);
+                    return new Rectangle(left, textCaret.Top, right - left, textCaret.Height);
+                }
+                return textCaret;
+            }
+            if (isMainCustomApp)
+            {
+                anchorSrc = "custom-app";
+                return ComputeCustomAppTrack(winRect);
+            }
+            anchorSrc = "no-anchor";
+            return Rectangle.Empty;
+        }
+
+        internal static Rectangle StabilizeAnchor(IntPtr prevHwnd, Rectangle prevWinRect, Rectangle prevAnchor, IntPtr curHwnd, Rectangle curWinRect, Rectangle candidateAnchor, string anchorSrc)
+        {
+            if (prevHwnd != IntPtr.Zero && prevHwnd == curHwnd && !prevAnchor.IsEmpty && prevWinRect == curWinRect)
+            {
+                if (string.Equals(anchorSrc, "caret", StringComparison.Ordinal) || string.Equals(anchorSrc, "uia-caret", StringComparison.Ordinal))
+                {
+                    return prevAnchor;
+                }
+                if (string.Equals(anchorSrc, "uia", StringComparison.Ordinal) || string.Equals(anchorSrc, "uia-pane", StringComparison.Ordinal))
+                {
+                    if (Math.Abs(candidateAnchor.Left - prevAnchor.Left) <= 40
+                        && Math.Abs(candidateAnchor.Right - prevAnchor.Right) <= 40
+                        && Math.Abs(candidateAnchor.Top - prevAnchor.Top) <= 48)
+                    {
+                        return prevAnchor;
+                    }
+                }
+            }
+            return candidateAnchor;
+        }
+
         private static bool IsConsoleClass(string cls)
         {
             return string.Equals(cls, "ConsoleWindowClass", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static Rectangle NudgeAroundImeCandidate(Rectangle anchor)
+        internal static string GetProcessNameCached(uint pid)
         {
-            List<Rectangle> imeRects = new List<Rectangle>();
-            try
+            if (pid == 0) return string.Empty;
+            long now = Environment.TickCount;
+            lock (PidCacheLock)
             {
-                NativeMethods.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                PidCacheEntry entry;
+                if (PidCache.TryGetValue(pid, out entry))
                 {
-                    if (!NativeMethods.IsWindowVisible(hWnd)) return true;
-                    string c = NativeMethods.GetWindowClassName(hWnd);
-                    if (!IsImeWindowClass(c)) return true;
-                    NativeMethods.RECT nr;
-                    if (NativeMethods.GetWindowRect(hWnd, out nr))
+                    unchecked
                     {
-                        if (nr.Width >= 40 && nr.Height >= 18 && nr.Width <= 1200 && nr.Height <= 300)
+                        if ((uint)(now - entry.TickMs) < (uint)PidCacheTtlMs)
                         {
-                            imeRects.Add(nr.ToRectangle());
+                            return entry.Name;
                         }
                     }
-                    return true;
-                }, IntPtr.Zero);
-            }
-            catch
-            {
-            }
-
-            if (imeRects.Count == 0) return anchor;
-
-            // Default pill sits just above the anchor (around y - 42, height 30).
-            Rectangle candidatePill = new Rectangle(anchor.Left + 8, anchor.Top - 44, 80, 34);
-            for (int i = 0; i < imeRects.Count; i++)
-            {
-                Rectangle ir = imeRects[i];
-                if (candidatePill.IntersectsWith(ir))
-                {
-                    int newTop = Math.Min(anchor.Top, ir.Top) - 4;
-                    return new Rectangle(anchor.Left, newTop, anchor.Width, anchor.Height);
                 }
             }
-            return anchor;
-        }
 
-        private static string GetProcessNameSafe(int pid)
-        {
-            try
+            string resolved = NativeMethods.GetProcessNameFast(pid);
+            lock (PidCacheLock)
             {
-                using (Process p = Process.GetProcessById(pid))
+                if (PidCache.Count >= PidCacheMaxEntries)
                 {
-                    return p.ProcessName ?? string.Empty;
+                    PidCache.Clear();
                 }
+                PidCache[pid] = new PidCacheEntry { Name = resolved, TickMs = now };
             }
-            catch
-            {
-                return string.Empty;
-            }
+            return resolved;
         }
     }
 }

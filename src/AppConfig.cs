@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -11,8 +12,9 @@ namespace SanguoPlugin
     {
         public const string DefaultApiUrl = "https://api.deepseek.com/chat/completions";
         public const string DefaultModel = "deepseek-flash";
-        public const string AppVersion = "1.6.2";
+        public const string AppVersion = "1.7";
         public const string AutoStartValueName = "SanguoPluginWindows";
+        public const double DefaultBarX = 0.85;
 
         public string ApiUrl { get; set; }
         public string ApiKey { get; set; }
@@ -21,12 +23,18 @@ namespace SanguoPlugin
         public int HotkeyKey { get; set; }
         public bool HotkeyEnabled { get; set; }
         public bool ShowFloatingButton { get; set; }
+        public double BarX { get; set; }
         public string AnchorMode { get; set; }
         public int FollowOffsetX { get; set; }
         public int FollowOffsetY { get; set; }
         public int PinnedX { get; set; }
         public int PinnedY { get; set; }
         public bool AutoStart { get; set; }
+        public List<string> CustomSupportedApps { get; set; }
+        public int QuickComposeModifiers { get; set; }
+        public int QuickComposeKey { get; set; }
+        public bool QuickComposeEnabled { get; set; }
+        public bool PauseInFullscreenGame { get; set; }
 
         public AppConfig()
         {
@@ -37,12 +45,18 @@ namespace SanguoPlugin
             HotkeyKey = (int)Keys.Q;
             HotkeyEnabled = true;
             ShowFloatingButton = true;
+            BarX = DefaultBarX;
             AnchorMode = "FollowInput";
             FollowOffsetX = 12;
             FollowOffsetY = -42;
             PinnedX = -1;
             PinnedY = -1;
             AutoStart = false;
+            CustomSupportedApps = new List<string>();
+            QuickComposeModifiers = NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT;
+            QuickComposeKey = (int)Keys.Q;
+            QuickComposeEnabled = true;
+            PauseInFullscreenGame = true;
         }
 
         // Exact parity with Android Endpoint.kt: migrate legacy official DeepSeek default only.
@@ -126,7 +140,76 @@ namespace SanguoPlugin
             {
                 HotkeyKey = 0;
             }
+            if (double.IsNaN(BarX) || double.IsInfinity(BarX)) BarX = DefaultBarX;
+            else if (BarX < 0.0) BarX = 0.0;
+            else if (BarX > 1.0) BarX = 1.0;
+            if (FollowOffsetX < -120 || FollowOffsetX > 120) FollowOffsetX = 12;
+            if (FollowOffsetY < -100 || FollowOffsetY > 100) FollowOffsetY = -42;
             HotkeyModifiers = HotkeyModifiers & (NativeMethods.MOD_ALT | NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_WIN);
+            if (QuickComposeKey < 0)
+            {
+                QuickComposeKey = 0;
+            }
+            QuickComposeModifiers = QuickComposeModifiers & (NativeMethods.MOD_ALT | NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_WIN);
+
+            List<string> cleanedApps = new List<string>();
+            if (CustomSupportedApps != null)
+            {
+                HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < CustomSupportedApps.Count; i++)
+                {
+                    string norm = NormalizeProcessName(CustomSupportedApps[i]);
+                    if (norm.Length > 0 && seen.Add(norm))
+                    {
+                        cleanedApps.Add(norm);
+                    }
+                }
+            }
+            CustomSupportedApps = cleanedApps;
+        }
+
+        public static string NormalizeProcessName(string name)
+        {
+            string s = (name ?? string.Empty).Trim();
+            if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                s = s.Substring(0, s.Length - 4).Trim();
+            }
+            return s;
+        }
+
+        public bool IsCustomAppSupported(string processName)
+        {
+            string norm = NormalizeProcessName(processName);
+            if (norm.Length == 0 || CustomSupportedApps == null) return false;
+            for (int i = 0; i < CustomSupportedApps.Count; i++)
+            {
+                if (string.Equals(CustomSupportedApps[i], norm, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool ToggleCustomSupportedApp(string processName)
+        {
+            string norm = NormalizeProcessName(processName);
+            if (norm.Length == 0) return false;
+            if (CustomSupportedApps == null)
+            {
+                CustomSupportedApps = new List<string>();
+            }
+            for (int i = 0; i < CustomSupportedApps.Count; i++)
+            {
+                if (string.Equals(CustomSupportedApps[i], norm, StringComparison.OrdinalIgnoreCase))
+                {
+                    CustomSupportedApps.RemoveAt(i);
+                    return false;
+                }
+            }
+            CustomSupportedApps.Add(norm);
+            return true;
         }
 
         public void Save()

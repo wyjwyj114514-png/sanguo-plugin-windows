@@ -98,18 +98,39 @@ namespace SanguoPlugin
             _timer.Start();
         }
 
-        private void UpdateRoundRegion()
+        internal void UpdateRoundRegion()
         {
             try
             {
                 using (GraphicsPath gp = CreateRoundedRect(new Rectangle(0, 0, Width, Height), 10))
                 {
+                    Region old = Region;
                     Region = new Region(gp);
+                    if (old != null)
+                    {
+                        old.Dispose();
+                    }
                 }
             }
             catch
             {
             }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try
+                {
+                    _timer.Stop();
+                    _timer.Dispose();
+                }
+                catch
+                {
+                }
+            }
+            base.Dispose(disposing);
         }
 
         protected override void OnPaint(PaintEventArgs e)
