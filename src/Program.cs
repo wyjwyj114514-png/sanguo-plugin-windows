@@ -207,7 +207,7 @@ namespace SanguoPlugin
 
             if (!string.IsNullOrEmpty(androidRewriterPath))
             {
-                test("SYSTEM_PROMPT & Expansion.SYSTEM verbatim parity with Android v2.9", delegate
+                test("SYSTEM_PROMPT & Expansion.SYSTEM verbatim parity with Android v2.9.1", delegate
                 {
                     if (!File.Exists(androidRewriterPath))
                     {
@@ -237,12 +237,12 @@ namespace SanguoPlugin
 
                     string kt = File.ReadAllText(androidRewriterPath, Encoding.UTF8);
                     string expectedSys = extractKtTriple(kt, "SYSTEM_PROMPT");
-                    AssertEq(expectedSys, SanguoRewriter.SystemPrompt, "SYSTEM_PROMPT differs from Android v2.9");
+                    AssertEq(expectedSys, SanguoRewriter.SystemPrompt, "SYSTEM_PROMPT differs from Android v2.9.1");
 
                     string expansionPath = Path.Combine(Path.GetDirectoryName(androidRewriterPath), "Expansion.kt");
                     string expansionKt = File.ReadAllText(expansionPath, Encoding.UTF8);
                     string expectedExp = extractKtTriple(expansionKt, "SYSTEM");
-                    AssertEq(expectedExp, Expansion.SystemPrompt, "Expansion.SYSTEM differs from Android v2.9");
+                    AssertEq(expectedExp, Expansion.SystemPrompt, "Expansion.SYSTEM differs from Android v2.9.1");
                 });
             }
 
@@ -316,7 +316,7 @@ namespace SanguoPlugin
                     session.PrepareAsync(target, input, false, CancellationToken.None, (sys, prompt) =>
                     {
                         if (++calls == 2) throw new IOException("part two");
-                        return Task.FromResult(new string('乙', 1350));
+                        return Task.FromResult(new string('乙', 1350) + "如此便好。");
                     }).GetAwaiter().GetResult();
                 }
                 catch (IOException) { failed = true; }
@@ -335,6 +335,60 @@ namespace SanguoPlugin
                 catch (InvalidOperationException) { failed = true; }
                 AssertTrue(failed && calls == 2, "retry budget");
                 AssertTrue(session.PrepareAsync(target, input, false, new CancellationToken(true), null).IsCanceled, "cancel");
+            });
+
+            test("Expansion: corrupt tails retry once; late chunk failure keeps undo", delegate
+            {
+                var session = new Expansion();
+                IntPtr target = new IntPtr(17);
+                string seed = "此事当如何？";
+                string good = "事已至此，岂能坐视？\n\n我且问你：“此事当如何处置？”";
+                var first = session.PrepareAsync(target, "怎么办", false, CancellationToken.None,
+                    (s, p) => Task.FromResult(seed)).Result;
+                session.Accept(first);
+                foreach (string tail in new[] { "夤叀", "xYz。", "a9z1。", "##￥。", "？？？？？？？", "\uFFFD。", "\uD83D。", "\u200B", "兮兮兮兮兮。", "来也来也来也来也！",
+                    "<下文预告>邻段。</下文预告>", "</待扩写", "<|im_end|>", "\n末段：是。" })
+                {
+                    int calls = 0;
+                    var fixedChange = session.PrepareAsync(target, seed, false, CancellationToken.None,
+                        (s, p) => Task.FromResult(++calls == 1 ? good + tail : good)).Result;
+                    AssertEq(2, calls, "bad tail accepted: " + tail);
+                    AssertEq(good, fixedChange.After.Text, "clean retry");
+                }
+                string longText = new string('甲', 460) + "。\n\n" + new string('乙', 520) + "。";
+                var later = new Expansion.Change {
+                    Before = first.After, After = new Expansion.Draft { Owner = target, Text = longText, Root = seed, Round = 7 }
+                };
+                session.Accept(later);
+                int count = 0;
+                bool failed = false;
+                try
+                {
+                    session.PrepareAsync(target, longText, false, CancellationToken.None,
+                        (s, p) => Task.FromResult(new string('文', 800) + "如此便好" + (++count == 1 ? "。" : "。齉乂")))
+                        .GetAwaiter().GetResult();
+                }
+                catch (InvalidOperationException) { failed = true; }
+                AssertTrue(failed && count == 3, "late chunk should abort after retry");
+                AssertEq(seed, session.PrepareAsync(target, longText, true, CancellationToken.None, null).Result.After.Text, "undo lost");
+            });
+
+            test("Expansion: UTF-16 context cuts and valid multilingual endings", delegate
+            {
+                string pair = "\uD83D\uDE00";
+                string left = new string('甲', 139), right = new string('乙', 139);
+                AssertEq(left, Expansion.ExtractLeadingContext(left + pair + right, 140), "split leading emoji");
+                AssertEq(right, Expansion.ExtractTrailingContext(left + pair + right, 140), "split trailing emoji");
+                string seed = "诸位，CAD可曾绘就？";
+                var session = new Expansion();
+                session.Accept(new Expansion.Change { After = new Expansion.Draft { Owner = IntPtr.Zero, Text = seed,
+                    Root = new string('甲', 299) + pair + "中" + pair + new string('乙', 299), Round = 4 } });
+                string clean = "诸位，我且再问一句：你们手中那幅图，可是用CAD？" + pair;
+                var result = session.PrepareAsync(IntPtr.Zero, seed, false, CancellationToken.None, (s, p) => {
+                    new UTF8Encoding(false, true).GetBytes(p);
+                    return Task.FromResult(clean);
+                }).GetAwaiter().GetResult();
+                AssertEq(clean, result.After.Text, "valid ending lost");
             });
 
             test("Local HTTP loopback end-to-end rewrite + HTTP error parsing", delegate
