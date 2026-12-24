@@ -12,7 +12,7 @@ namespace SanguoPlugin
 {
     internal static class SanguoRewriter
     {
-        // Verbatim parity with Android v2.7 SanguoRewriter.kt lines 4-32.
+        // Verbatim parity with Android v2.8 SanguoRewriter.kt lines 4-32.
         internal const string SystemPrompt =
             "你是一个纯文本风格改写器，不是聊天对象。你的唯一任务是：把<原文>标签内的日常白话，以原说话人完全相同的立场、人称、对象、情绪和意图，改写成浓烈地道的94版央视《三国演义》电视剧话剧舞台腔台词！\n" +
             "\n" +
@@ -46,7 +46,7 @@ namespace SanguoPlugin
         private static HttpClient CreateClient()
         {
             HttpClient client = new HttpClient();
-            client.Timeout = TimeSpan.FromSeconds(35);
+            client.Timeout = TimeSpan.FromSeconds(120);
             return client;
         }
 
@@ -58,7 +58,12 @@ namespace SanguoPlugin
                 "</原文>";
         }
 
-        public static async Task<string> RewriteAsync(AppConfig cfg, string draft, CancellationToken ct)
+        public static Task<string> RewriteAsync(AppConfig cfg, string draft, CancellationToken ct)
+        {
+            return RequestAsync(cfg, draft, null, ct);
+        }
+
+        internal static async Task<string> RequestAsync(AppConfig cfg, string draft, string system, CancellationToken ct)
         {
             if (cfg == null) throw new ArgumentNullException("cfg");
             string cleanInput = (draft ?? string.Empty).Trim();
@@ -77,9 +82,9 @@ namespace SanguoPlugin
                 url = AppConfig.DefaultApiUrl;
             }
             string model = AppConfig.EffectiveModel(url, cfg.Model);
-            string wrapped = BuildUserPrompt(cleanInput);
-            string raw = await CallLlmApiAsync(url, apiKey, model, SystemPrompt, wrapped, ct).ConfigureAwait(false);
-            return CleanOutput(raw);
+            string wrapped = system == null ? BuildUserPrompt(cleanInput) : cleanInput;
+            string raw = await CallLlmApiAsync(url, apiKey, model, system ?? SystemPrompt, wrapped, ct).ConfigureAwait(false);
+            return system == null ? CleanOutput(raw) : raw;
         }
 
         internal static async Task<string> CallLlmApiAsync(
@@ -189,12 +194,16 @@ namespace SanguoPlugin
             if (choicesArr == null || choicesArr.Length == 0) return string.Empty;
             Dictionary<string, object> first = choicesArr[0] as Dictionary<string, object>;
             if (first == null || !first.ContainsKey("message")) return string.Empty;
+            object reason;
+            if (first.TryGetValue("finish_reason", out reason) && reason != null &&
+                reason.ToString().Length > 0 && reason.ToString() != "stop")
+                throw new InvalidOperationException("模型输出被截断，原稿未变");
             Dictionary<string, object> message = first["message"] as Dictionary<string, object>;
             if (message == null || !message.ContainsKey("content") || message["content"] == null) return string.Empty;
             return message["content"].ToString();
         }
 
-        // Exact parity with Android v2.7 SanguoRewriter.kt cleanOutput().
+        // Exact parity with Android v2.8 SanguoRewriter.kt cleanOutput().
         internal static string CleanOutput(string raw)
         {
             string text = (raw ?? string.Empty).Trim()

@@ -19,6 +19,7 @@ namespace SanguoPlugin
 
         public event EventHandler RewriteOrCancelRequested;
         public event EventHandler OpenSettingsRequested;
+        public event EventHandler UndoRequested;
         public event EventHandler ToggleAnchorModeRequested;
         public event EventHandler HideFloatingRequested;
         public event EventHandler ExitRequested;
@@ -68,6 +69,11 @@ namespace SanguoPlugin
             };
 
             _menu.Items.Add(openItem);
+            _menu.Items.Add("回退上一版", null, delegate
+            {
+                EventHandler undo = UndoRequested;
+                if (undo != null) undo(this, EventArgs.Empty);
+            });
             _menu.Items.Add(_modeItem);
             _menu.Items.Add(hideItem);
             _menu.Items.Add(new ToolStripSeparator());
@@ -288,7 +294,7 @@ namespace SanguoPlugin
                 }
                 else
                 {
-                    EventHandler clickHdl = RewriteOrCancelRequested;
+                    EventHandler clickHdl = (ModifierKeys & Keys.Shift) != 0 ? UndoRequested : RewriteOrCancelRequested;
                     if (clickHdl != null) clickHdl(this, EventArgs.Empty);
                 }
             }

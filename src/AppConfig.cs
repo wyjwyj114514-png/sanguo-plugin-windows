@@ -11,7 +11,7 @@ namespace SanguoPlugin
     {
         public const string DefaultApiUrl = "https://api.deepseek.com/chat/completions";
         public const string DefaultModel = "deepseek-flash";
-        public const string AppVersion = "1.2";
+        public const string AppVersion = "1.3";
         public const string AutoStartValueName = "SanguoPluginWindows";
 
         public string ApiUrl { get; set; }

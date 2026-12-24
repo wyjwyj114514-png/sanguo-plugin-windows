@@ -16,6 +16,8 @@ namespace SanguoPlugin
         private Button _btnConvert;
         private Button _btnCopy;
         private TextBox _txtOutput;
+        private readonly Expansion _preview = new Expansion();
+        private string _previewSource;
 
         private CheckBox _chkFloat;
         private ComboBox _cmbAnchorMode;
@@ -128,6 +130,8 @@ namespace SanguoPlugin
             _txtDraft.ScrollBars = ScrollBars.Vertical;
             _txtDraft.Height = 68;
             _txtDraft.Dock = DockStyle.Top;
+            _txtDraft.MaxLength = 0;
+            _txtDraft.TextChanged += delegate { _previewSource = null; };
             _txtDraft.Text = "哥们，晚上7点一起吃火锅吗";
             testGrid.Controls.Add(_txtDraft);
 
@@ -161,6 +165,7 @@ namespace SanguoPlugin
 
             _txtOutput = new TextBox();
             _txtOutput.Multiline = true;
+            _txtOutput.MaxLength = 0;
             _txtOutput.ReadOnly = true;
             _txtOutput.ScrollBars = ScrollBars.Vertical;
             _txtOutput.Height = 62;
@@ -471,23 +476,26 @@ namespace SanguoPlugin
             SaveUiToConfig();
             _testCts = new CancellationTokenSource();
             _btnConvert.Text = "取消";
-            _txtOutput.Text = "拟稿中…";
+            string input = text == _previewSource && _txtOutput.TextLength > 0 ? _txtOutput.Text : text;
             SetStatus("正在调用接口改写…");
 
             try
             {
-                string rewritten = await SanguoRewriter.RewriteAsync(_config, text, _testCts.Token);
+                Expansion.Change change = await _preview.PrepareAsync(_config, Handle, input, false, _testCts.Token);
+                _testCts.Token.ThrowIfCancellationRequested();
+                if (text != _txtDraft.Text.Trim()) { SetStatus("原稿已变，未替换"); return; }
+                string rewritten = change.After.Text.Replace("\n", "\r\n");
+                _preview.Accept(change);
+                _previewSource = text;
                 _txtOutput.Text = rewritten;
-                SetStatus("改写完成（" + rewritten.Length + " 字）");
+                SetStatus("第" + change.After.Round + "轮 · " + rewritten.Length + "字，再点继续扩写");
             }
             catch (OperationCanceledException)
             {
-                _txtOutput.Text = string.Empty;
                 SetStatus("已取消本次改写");
             }
             catch (Exception ex)
             {
-                _txtOutput.Text = string.Empty;
                 SetStatus("改写失败：" + ex.Message);
             }
             finally

@@ -36,14 +36,14 @@ namespace SanguoPlugin
 
     internal static class TextReplacer
     {
-        public const int MaxDraftLength = 2000;
+        private static readonly Expansion Session = new Expansion();
 
         public static async Task<string> ExecuteUniversalReplaceAsync(
             IntPtr targetHwnd,
             AppConfig cfg,
             Control staOwner,
             CancellationToken ct,
-            Action<string> notify)
+            Action<string> notify, bool undo = false)
         {
             if (targetHwnd == IntPtr.Zero)
             {
@@ -61,6 +61,7 @@ namespace SanguoPlugin
             await Task.Run(delegate { WaitForModifiersRelease(900); }).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
+            CheckTarget(targetHwnd, ct);
             string captured = null;
             string mode = "none";
             ClipboardSnapshot snap = null;
@@ -139,7 +140,7 @@ namespace SanguoPlugin
                     // UIA TextPattern fallback for ProseMirror / contenteditable if Ctrl+C missed.
                     if (string.IsNullOrEmpty(captured))
                     {
-                        string tpText = EditorTracker.GetFocusedEditableTextFallback(MaxDraftLength + 1);
+                        string tpText = EditorTracker.GetFocusedEditableTextFallback(-1);
                         if (!string.IsNullOrEmpty(tpText))
                         {
                             captured = tpText;
@@ -175,14 +176,8 @@ namespace SanguoPlugin
                 Notify(notify, "未读取到输入文字，请先点击聊天输入框或选中文字");
                 return null;
             }
-            if (trimmed.Length > MaxDraftLength)
-            {
-                DiagLog.Write("replace abort=too-long len=" + trimmed.Length);
-                Notify(notify, "文本超过 2000 字，请先选中要改写的句子");
-                return null;
-            }
-
-            string rewritten = await SanguoRewriter.RewriteAsync(cfg, trimmed, ct).ConfigureAwait(false);
+            Expansion.Change change = await Session.PrepareAsync(cfg, targetHwnd, trimmed, undo, ct).ConfigureAwait(false);
+            string rewritten = change.After.Text.Replace("\n", "\r\n");
             ct.ThrowIfCancellationRequested();
 
             IntPtr currentFg = NativeMethods.GetForegroundWindow();
@@ -199,19 +194,43 @@ namespace SanguoPlugin
                     await RunOnStaAsync(staOwner, delegate
                     {
                         snap2 = CaptureClipboard();
-                        SetClipboardTextSafe(rewritten);
+                        ClearClipboardSafe();
                     }).ConfigureAwait(false);
 
-                    // Paste rewritten text only on worker thread. Never send Enter.
-                    // For whole-box mode, re-select right before Ctrl+V so ProseMirror/Electron won't duplicate text.
+                    uint pasteSequence = 0;
+                    // Re-read the actual selection after a long request. A foreground HWND
+                    // alone does not distinguish two chats inside the same window.
+                    await Task.Run(delegate
+                    {
+                        CheckTarget(targetHwnd, ct);
+                        if (mode == "all")
+                        {
+                            SendCtrlChord(NativeMethods.VK_A);
+                            Thread.Sleep(50);
+                        }
+                        CheckTarget(targetHwnd, ct);
+                        uint seq = NativeMethods.GetClipboardSequenceNumber();
+                        SendCtrlChord(NativeMethods.VK_C);
+                        WaitClipboardChange(seq, 400);
+                    }).ConfigureAwait(false);
+                    await RunOnStaAsync(staOwner, delegate
+                    {
+                        string current = GetClipboardTextSafe();
+                        if (string.IsNullOrEmpty(current) && mode == "all")
+                            current = EditorTracker.GetFocusedEditableTextFallback(-1);
+                        if (string.IsNullOrEmpty(current) || current.Replace("\r\n", "\n") != captured.Replace("\r\n", "\n"))
+                            throw new InvalidOperationException("输入内容或选区已变化，未覆盖原稿");
+                        SetClipboardTextSafe(rewritten);
+                        pasteSequence = NativeMethods.GetClipboardSequenceNumber();
+                        if (GetClipboardTextSafe() != rewritten)
+                            throw new InvalidOperationException("剪贴板写入未成功，未替换");
+                    }).ConfigureAwait(false);
                     await Task.Run(delegate
                     {
                         Thread.Sleep(35);
-                        if (string.Equals(mode, "all", StringComparison.Ordinal))
-                        {
-                            SendCtrlChord(NativeMethods.VK_A);
-                            Thread.Sleep(40);
-                        }
+                        CheckTarget(targetHwnd, ct);
+                        if (NativeMethods.GetClipboardSequenceNumber() != pasteSequence)
+                            throw new InvalidOperationException("剪贴板已变化，未替换");
                         SendCtrlChord(NativeMethods.VK_V);
                         Thread.Sleep(320);
                     }).ConfigureAwait(false);
@@ -233,7 +252,7 @@ namespace SanguoPlugin
                 {
                     throw pasteErr;
                 }
-                Notify(notify, "已替换为老三国台词（未发送）");
+                Notify(notify, undo ? "已回退上一版" : "第" + change.After.Round + "轮 · " + rewritten.Length + "字（未发送）");
             }
             else
             {
@@ -244,7 +263,15 @@ namespace SanguoPlugin
                 Notify(notify, "窗口已切换，台词已复制到剪贴板");
             }
 
+            Session.Accept(change);
             return rewritten;
+        }
+
+        private static void CheckTarget(IntPtr hwnd, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (NativeMethods.GetForegroundWindow() != hwnd || EditorTracker.IsFocusedElementPassword())
+                throw new InvalidOperationException("输入框已切换，未替换");
         }
 
         public static void CopyTextSafe(Control staOwner, string text)

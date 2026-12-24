@@ -151,7 +151,7 @@ namespace SanguoPlugin
 
             if (!string.IsNullOrEmpty(androidRewriterPath))
             {
-                test("SYSTEM_PROMPT verbatim parity with Android v2.7", delegate
+                test("SYSTEM_PROMPT verbatim parity with Android v2.8", delegate
                 {
                     if (!File.Exists(androidRewriterPath))
                     {
@@ -176,9 +176,67 @@ namespace SanguoPlugin
                         else ktLines[i] = string.Empty;
                     }
                     string expected = string.Join("\n", ktLines);
-                    AssertEq(expected, SanguoRewriter.SystemPrompt, "SYSTEM_PROMPT differs from Android v2.7");
+                    AssertEq(expected, SanguoRewriter.SystemPrompt, "SYSTEM_PROMPT differs from Android v2.8");
+                    string expansion = File.ReadAllText(Path.Combine(Path.GetDirectoryName(androidRewriterPath), "Expansion.kt"), Encoding.UTF8);
+                    AssertTrue(expansion.Contains("const val SYSTEM = \"" + Expansion.SystemPrompt + "\""), "Expansion prompt mismatch");
                 });
             }
+
+            test("Expansion: 11 rounds, paragraphs, chunking, undo and new input", delegate
+            {
+                Expansion session = new Expansion();
+                IntPtr target = new IntPtr(1);
+                Func<string, string, Task<string>> generate = delegate(string sys, string prompt)
+                {
+                    if (sys == null) return Task.FromResult("足下何故未至？");
+                    AssertEq(Expansion.SystemPrompt, sys, "expansion system");
+                    AssertTrue(prompt.Contains("初稿：你怎么还没来"), "lost original");
+                    string part = prompt.Substring(prompt.LastIndexOf("本段：", StringComparison.Ordinal) + 3);
+                    return Task.FromResult(part + "\n" + part);
+                };
+                string draft = "你怎么还没来";
+                Expansion.Change change = null;
+                for (int i = 1; i <= 11; i++)
+                {
+                    change = session.PrepareAsync(target, draft.Replace("\n", "\r\n"), false, CancellationToken.None, generate).GetAwaiter().GetResult();
+                    AssertTrue(change.After.Round == i, "wrong round");
+                    if (i > 1) AssertTrue(change.After.Text.Length >= 1.8 * draft.Length && change.After.Text.Contains("\n"), "growth");
+                    session.Accept(change);
+                    draft = change.After.Text;
+                }
+                AssertTrue(draft.Length > 4000, "old cap");
+                var undo = session.PrepareAsync(target, draft, true, CancellationToken.None, null).GetAwaiter().GetResult();
+                AssertEq(change.Before.Text, undo.After.Text, "undo");
+                session.Accept(undo);
+                AssertTrue(session.PrepareAsync(target, "新一句", false, CancellationToken.None, generate).Result.After.Round == 1, "new input");
+                AssertTrue(session.PrepareAsync(IntPtr.Zero, "足下何故未至？", false, CancellationToken.None, generate).Result.After.Round == 1, "owner");
+            });
+
+            test("Expansion: cancel, retry, failure on second segment retains prior draft", delegate
+            {
+                Expansion session = new Expansion();
+                IntPtr target = IntPtr.Zero;
+                string input = new string('甲', 2100);
+                int calls = 0;
+                bool failed = false;
+                try
+                {
+                    session.PrepareAsync(target, input, false, CancellationToken.None, (sys, prompt) =>
+                    {
+                        if (++calls == 2) throw new IOException("part two");
+                        return Task.FromResult(new string('乙', 1360));
+                    }).GetAwaiter().GetResult();
+                }
+                catch (IOException) { failed = true; }
+                AssertTrue(failed && calls == 2, "discard partial result");
+                failed = false;
+                calls = 0;
+                try { session.PrepareAsync(target, input, false, CancellationToken.None, (sys, prompt) =>
+                    { calls++; return Task.FromResult("短"); }).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException) { failed = true; }
+                AssertTrue(failed && calls == 2, "retry budget");
+                AssertTrue(session.PrepareAsync(target, input, false, new CancellationToken(true), null).IsCanceled, "cancel");
+            });
 
             test("Local HTTP loopback end-to-end rewrite + HTTP error parsing", delegate
             {
@@ -282,6 +340,18 @@ namespace SanguoPlugin
                     Dictionary<string, object> userMsg = msgs != null && msgs.Count >= 2 ? msgs[1] as Dictionary<string, object> : null;
                     string userContent = userMsg != null && userMsg.ContainsKey("content") ? userMsg["content"].ToString() : string.Empty;
                     AssertTrue(userContent.Contains("<原文>\n哥们，晚上7点一起吃火锅吗\n</原文>"), "user prompt wrapping");
+
+                    var session = new Expansion();
+                    var first = session.PrepareAsync(cfg, IntPtr.Zero, "赴宴否", false, CancellationToken.None).GetAwaiter().GetResult();
+                    session.Accept(first);
+                    nextResp = "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"贤弟！今宵戌时，可愿随某围炉沸鼎？\\n炉火正旺，能与贤弟同席畅叙，岂不快哉！\"}}]}";
+                    var second = session.PrepareAsync(cfg, IntPtr.Zero, first.After.Text, false, CancellationToken.None).GetAwaiter().GetResult();
+                    AssertTrue(second.After.Text.Contains("\n炉火") && capturedBody.Contains("初稿：赴宴否"), "article paragraphs");
+                    nextResp = nextResp.Replace("\"stop\"", "\"length\"");
+                    bool truncated = false;
+                    try { session.PrepareAsync(cfg, IntPtr.Zero, first.After.Text, false, CancellationToken.None).GetAwaiter().GetResult(); }
+                    catch (InvalidOperationException ex) { truncated = ex.Message.Contains("截断"); }
+                    AssertTrue(truncated, "truncated output accepted");
 
                     nextStatus = 401;
                     nextReason = "Unauthorized";
@@ -538,6 +608,7 @@ namespace SanguoPlugin
             GC.KeepAlive(_floatingBtn.Handle);
             _floatingBtn.SetAnchorModeLabel(string.Equals(_config.AnchorMode, "Pinned", StringComparison.OrdinalIgnoreCase));
             _floatingBtn.RewriteOrCancelRequested += delegate { TriggerRewriteOrCancel("float"); };
+            _floatingBtn.UndoRequested += delegate { TriggerRewriteOrCancel("undo"); };
             _floatingBtn.OpenSettingsRequested += delegate { ShowSettingsWindow(); };
             _floatingBtn.ToggleAnchorModeRequested += delegate { ToggleAnchorMode(); };
             _floatingBtn.HideFloatingRequested += delegate
@@ -826,13 +897,13 @@ namespace SanguoPlugin
             if (_settingsForm.Visible && _settingsForm.IsHandleCreated && fg == _settingsForm.Handle
                 && _settingsForm.DraftTextBox.Focused)
             {
-                await RewriteOwnDraftBoxAsync();
+                await RewriteOwnDraftBoxAsync(source == "undo");
                 return;
             }
 
             if (_currentTarget != null && _currentTarget.IsOwnDraftBox && _settingsForm.DraftTextBox.Focused)
             {
-                await RewriteOwnDraftBoxAsync();
+                await RewriteOwnDraftBoxAsync(source == "undo");
                 return;
             }
 
@@ -851,7 +922,7 @@ namespace SanguoPlugin
                     _config,
                     _uiInvoker,
                     _activeCts.Token,
-                    delegate(string msg) { ShowToast(msg); });
+                    delegate(string msg) { ShowToast(msg); }, source == "undo");
             }
             catch (OperationCanceledException)
             {
@@ -873,7 +944,9 @@ namespace SanguoPlugin
             }
         }
 
-        private async Task RewriteOwnDraftBoxAsync()
+        private readonly Expansion _draftSession = new Expansion();
+
+        private async Task RewriteOwnDraftBoxAsync(bool undo)
         {
             TextBox tb = _settingsForm.DraftTextBox;
             bool hasSel = tb.SelectionLength > 0;
@@ -890,7 +963,16 @@ namespace SanguoPlugin
             _floatingBtn.IsBusy = true;
             try
             {
-                string rewritten = await SanguoRewriter.RewriteAsync(_config, trimmed, _activeCts.Token);
+                string snapshot = tb.Text;
+                int from = tb.SelectionStart, count = tb.SelectionLength;
+                Expansion.Change change = await _draftSession.PrepareAsync(_config, tb.Handle, trimmed, undo, _activeCts.Token);
+                _activeCts.Token.ThrowIfCancellationRequested();
+                if (tb.Text != snapshot || (hasSel && (from != tb.SelectionStart || count != tb.SelectionLength)))
+                {
+                    ShowToast("原稿或选区已变，未替换");
+                    return;
+                }
+                string rewritten = change.After.Text.Replace("\n", "\r\n");
                 if (hasSel)
                 {
                     tb.SelectedText = rewritten;
@@ -900,7 +982,8 @@ namespace SanguoPlugin
                     tb.Text = rewritten;
                     tb.SelectionStart = tb.Text.Length;
                 }
-                ShowToast("已替换为老三国台词（未发送）");
+                _draftSession.Accept(change);
+                ShowToast(undo ? "已回退上一版" : "第" + change.After.Round + "轮 · " + rewritten.Length + "字");
             }
             catch (OperationCanceledException)
             {
