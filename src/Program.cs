@@ -347,13 +347,27 @@ namespace SanguoPlugin
                     (s, p) => Task.FromResult(seed)).Result;
                 session.Accept(first);
                 foreach (string tail in new[] { "夤叀", "xYz。", "a9z1。", "##￥。", "？？？？？？？", "\uFFFD。", "\uD83D。", "\u200B", "兮兮兮兮兮。", "来也来也来也来也！",
-                    "<下文预告>邻段。</下文预告>", "</待扩写", "<|im_end|>", "\n末段：是。" })
+                    "<下文预告>邻段。</下文预告>", "</待扩写", "<|im_end|>", "\n末段：是。", "是。", "\n是。", "\r\n否。", "是。是。", "有劳了。是。" })
                 {
                     int calls = 0;
                     var fixedChange = session.PrepareAsync(target, seed, false, CancellationToken.None,
                         (s, p) => Task.FromResult(++calls == 1 ? good + tail : good)).Result;
                     AssertEq(2, calls, "bad tail accepted: " + tail);
                     AssertEq(good, fixedChange.After.Text, "clean retry");
+                }
+                foreach (bool last in new[] { true, false })
+                {
+                    string prompt = Expansion.BuildChunkPrompt(3, last, seed, "", "", seed, 24, 50);
+                    AssertTrue(!prompt.Contains("末段："), "boolean flag leaked into prompt");
+                }
+                foreach (string ending in new[] { "所言甚是。", "正是。", "众人齐声应道：“是。”", "此事究竟可行与否？" })
+                {
+                    string valid = "说来此事非同小可，尚须细细斟酌。" + ending;
+                    int calls = 0;
+                    var accepted = session.PrepareAsync(target, seed, false, CancellationToken.None,
+                        (s, p) => { calls++; return Task.FromResult(valid); }).Result;
+                    AssertEq(1, calls, "legitimate ending retried");
+                    AssertEq(valid, accepted.After.Text, "legitimate ending lost");
                 }
                 string longText = new string('甲', 460) + "。\n\n" + new string('乙', 520) + "。";
                 var later = new Expansion.Change {

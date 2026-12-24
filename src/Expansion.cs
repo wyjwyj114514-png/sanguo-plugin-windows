@@ -22,6 +22,7 @@ namespace SanguoPlugin
 
         // Inspect raw output before CleanOutput erases the markers around echoed context.
         private static readonly Regex Contamination = new Regex(@"[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B\uFEFF\uFFFD]|[。！？!?…]{7}|<\||</?(?:待扩写|初稿原意|前文衔接|下文预告|94版原剧|本段>|原文>)|(?:末段|目标篇幅|前文衔接|下文预告|初稿原意|待扩写正文)\s*[:：]|目标篇幅约");
+        private static readonly Regex OrphanFlag = new Regex(@"(?:^|[。！？!?….\n][”’」』）】""']*\s*)[是否]\z");
         private static readonly Regex RepeatedTail = new Regex(@"([^\s\p{P}]{1,12})\1{3}\z");
         private static readonly Regex TokenTail = new Regex(@"(?<![A-Za-z0-9_])[A-Za-z0-9_]{3,}\z|[#$%&@^~=+*/\\|￥＃＠]{2,}\z");
 
@@ -271,7 +272,7 @@ namespace SanguoPlugin
             StringBuilder sb = new StringBuilder();
             sb.Append("第").Append(nextRound).Append("轮，").Append(GetRoundStyle(nextRound)).Append("。");
             sb.Append("目标篇幅约").Append(targetMin).Append("～").Append(targetMax).Append("字。");
-            sb.Append("末段：").Append(isLast ? "是" : "否").Append("。\n");
+            sb.Append(isLast ? "请在本段自然收束全文。\n" : "后文仍有延续，本段只须承上启下。\n");
             string exemplar = CorpusBank.SelectExpansionExemplar(nextRound, root);
             if (!string.IsNullOrEmpty(exemplar))
             {
@@ -307,7 +308,7 @@ namespace SanguoPlugin
             }
             if (end == 0 || "。！？!?….".IndexOf(text[end - 1]) < 0) return false;
             string stem = text.Substring(0, end).TrimEnd('。', '！', '？', '!', '?', '…', '.').TrimEnd();
-            if (stem.Length == 0 || RepeatedTail.IsMatch(stem)) return false;
+            if (stem.Length == 0 || OrphanFlag.IsMatch(stem) || RepeatedTail.IsMatch(stem)) return false;
             Match word = TokenTail.Match(stem);
             return !word.Success || part.IndexOf(word.Value, StringComparison.OrdinalIgnoreCase) >= 0
                 || root.IndexOf(word.Value, StringComparison.OrdinalIgnoreCase) >= 0;
