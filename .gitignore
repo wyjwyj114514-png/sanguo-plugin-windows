@@ -1,4 +1,5 @@
 output/
+corpus/
 *.config.json
 *.user
 *.log

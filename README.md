@@ -4,33 +4,33 @@
 
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.x%20Built--in-512BD4)
-![Release](https://img.shields.io/badge/Release-v1.3-91271B)
+![Release](https://img.shields.io/badge/Release-v1.6-91271B)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
 ## 连点「三国」写成文章
 
-输入白话，点一次「三国」，等文字替换完成后再点。同一份稿件每次以约两倍为目标，从台词、铺陈逐步写成古风文章。只改不发。短稿首轮保留原有规则；超过 160 个 UTF-16 单元的初稿直接按文章处理，不压缩成两句。
+输入白话，点一次「三国」，等文字替换完成后再点。同一份稿件每次以约 `1.5～2.2` 倍弹性扩写，从高文采、强张力的 94 老三国正剧台词逐步升华为对偶排比工整、起承转合分明的古风雄文。只改不发。首轮原文 `≤ 1200` 字先走改写而非直接扩写；超过 `1200` 字时智能分段改写。
 
-- 仅在运行期间记住最近一份稿件。改写的文字与上版不一致或换到另一应用时，按新稿处理。若只处理部分文字，每次需重新选中对应部分。
-- 不设整篇固定字数上限。长文按标点分段，带上初稿、前后文线索，全部完成后一次回填。初稿较长时用首尾摘录。单段长度偏差过大时重试一次；分段失败或取消不回填半成品。
+- 仅在运行期间记住最近一份稿件（兼容微信/QQ 换行折叠）。改写的文字与上版不一致或换到另一应用时，按新稿处理。若只处理部分文字，每次需重新选中对应部分。
+- 不设整篇固定字数上限。长文优先按段落→句号→逗号切分，带上初稿、前后文线索与按轮次匹配的 `<94版原剧长篇陈词参考>`，全部完成后一次回填。每一轮必须换新开场句并重组句式，避免照抄上轮开头；单段长度偏离较大时温柔重试一次，失败或取消不回填半成品。
 - 每段单独调用已配置的模型，长文耗时和请求数会增加。实际篇幅仍受模型、输入框及系统传输能力影响。
 
 Windows：点浮钮或按 Alt + Q，拟稿时再点为取消。右键浮钮选「回退上一版」，或按住 Shift 点浮钮再松开。
 
-## 改写效果一览（与 Android v2.8 完全一致）
+## 改写效果一览（与 Android v2.9 完全一致）
 
-`SanguoRewriter.cs` 与安卓版 [sanguo-plugin-android](https://github.com/wyjwyj114514-png/sanguo-plugin-android) `v2.8` **逐字同步**系统提示词、十二时辰/古风全转译规则与输出清洗逻辑（已通过自动化逐字一致性校验）：
+`SanguoRewriter.cs`、`Expansion.cs` 与 `CorpusBank.cs` 同安卓版 [sanguo-plugin-android](https://github.com/wyjwyj114514-png/sanguo-plugin-android) `v2.9` **逐字同步**系统提示词、84 集 94 原剧动态语感库（Style-RAG）、十二时辰/时长换算规则与输出清洗逻辑（已通过自动化逐字一致性校验）：
 
-| 日常白话 | 改写后（94 老三国纯正舞台腔） |
+| 日常白话 | 改写后（v1.6 · 高文采强张力 94 老三国正剧风） |
 | :--- | :--- |
-| `哥们，晚上7点一起吃火锅吗` | 贤弟！今宵戌时，可愿随某围炉沸鼎，痛饮一番？ |
-| `等我10分钟，马上到` | 仁兄且慢，宽候一炷香工夫，某即刻快马赶至！ |
-| `下午3点半开会，别忘了发PPT` | 申时二刻便要升帐议事，足下切莫忘了呈上文书！ |
-| `明天早上8点半一起去喝奶茶` | 贤弟！明日辰时正，可愿随某同往，共饮一盏香茗？ |
-| `我点了个外卖，20分钟到，你先吃吧` | 某已命驿卒送达膳食，约莫一炷香工夫便至，足下且先动箸，不必相候！ |
-| `昨晚打游戏连输5把，气死我了` | 昨夜沙场连折五阵，直教某怒发冲冠，气煞吾也！ |
-| `不好意思刚刚忘回消息了` | 万望海涵！某方才一时疏忽，竟怠慢了足下飞书！ |
-| `你是谁啊，在干嘛呢` | 阁下究竟是何方神圣？眼下在此意欲何为？ |
+| `帮我下楼拿个快递，顺便带份外卖` | 有劳足下移步下楼，代取那件快递；若顺道，再捎一份外卖回来，岂不是两全其美！ |
+| `别熬夜了，明天还有早八呢` | 夜深矣！岂可再挑灯熬夜，徒耗精神？明日尚须辰时起身，赴早八之课，倘若迟误，如何收场！速歇息去吧！ |
+| `刚才食堂排队排了四十分钟，差点没吃上` | 方才于食堂列队候食，足足候了近三刻钟，险些竟至空腹而归，何其险也！ |
+| `老板临时改需求了，今晚怕是要加班到十点半` | 老板竟于此刻临时变卦，擅改需求！观其势，今夜怕是难逃挑灯熬夜、理事至亥时之厄矣！ |
+| `你发我的链接打不开，是不是权限没开啊` | 足下所发之链接，我几番点开，竟如石沉大海，杳无回响！莫非是权限未开、门禁森严，致使我不得其门而入乎？ |
+| `周末要不要去爬山？听说天气不错` | 周末可愿与我同登山岳？闻得天气晴和，正是踏青览胜之时，岂不妙哉！ |
+| `电脑蓝屏了，我没保存的东西全没了，服了` | 电脑竟遭蓝屏之厄，我未曾保存之物尽付东流，真真气煞我也！ |
+| `你这想法太绝了，我怎么就没想到呢` | 此计之奇，真乃神出鬼没，令人拍案叫绝！我苦思良久，竟未及此，足下之智，远胜于我矣！ |
 
 ## 核心特点
 
@@ -40,7 +40,7 @@ Windows：点浮钮或按 Alt + Q，拟稿时再点为取消。右键浮钮选�
   - 兼容微信 4.x Qt5 薄光标（`Height=2px`）、分步发送带硬件扫描码的 `VK_LCONTROL` 组合键，并覆盖 QQ/微信/企业微信/钉钉/飞书/Telegram/Discord 主窗口兜底锚点。
 - **不抢焦点、自动避让候选框与密码框**：悬浮钮使用 `WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW` 与 `WM_MOUSEACTIVATE → MA_NOACTIVATE`，点击不会打断原输入框焦点；通过 `UIAutomation` 跳过密码框，并自动避让搜狗 / 微软拼音候选窗。
 - **剪贴板快照保护，只改不发**：有选中文字时优先只改选中段，未选中时改写当前输入框全文；读写前后自动快照并恢复原有文本、RTF、HTML、文件列表与位图剪贴板内容，绝不发送 `Enter`。
-- **真·零依赖绿色单文件 `.exe`**：仅引用 Windows 系统内置的 `.NET Framework 4.x` 程序集（`~113 KB`），免安装、免管理员权限、双击即用，常驻系统托盘，支持开机自启开关与便携式配置（同目录存在 `sanguo.config.json` 时优先读取，否则保存于 `%APPDATA%\SanguoPlugin\config.json`）。
+- **真·零依赖绿色单文件 `.exe`**：仅引用 Windows 系统内置的 `.NET Framework 4.x` 程序集（`~173 KB`），免安装、免管理员权限、双击即用，常驻系统托盘，支持开机自启开关与便携式配置（同目录存在 `sanguo.config.json` 时优先读取，否则保存于 `%APPDATA%\SanguoPlugin\config.json`）。
 - **开放模型接口**：默认适配 DeepSeek 官方 `deepseek-flash`（自动迁移旧版 `deepseek-chat` 并为官方 `deepseek-flash` 关闭冗余思考），也支持硅基流动、豆包等兼容 OpenAI Chat Completions 格式的任意接口。
 
 ## 工作原理
@@ -49,7 +49,7 @@ Windows：点浮钮或按 Alt + Q，拟稿时再点为取消。右键浮钮选�
 flowchart LR
     A["用搜狗 / 微软拼音打完白话"] --> B["点击贴边「三国」悬浮钮<br/>或按下全局热键 Alt + Q"]
     B --> C["快照原剪贴板<br/>优先取选区 / 否则全选读取并立即还原剪贴板"]
-    C --> D["调用 OpenAI 兼容接口<br/>（逐字同步 Android v2.8 提示词）"]
+    C --> D["调用 OpenAI 兼容接口<br/>（逐字同步 Android v2.9 提示词与语感库）"]
     D --> E{"目标窗口未切换?"}
     E -- "是" --> F["再快照 → 写入台词 → Ctrl+V 粘贴<br/>不按回车 → 还原原剪贴板"]
     E -- "否" --> G["台词写入剪贴板并弹出不抢焦点提示"]
@@ -57,7 +57,7 @@ flowchart LR
 
 ## 快速上手
 
-1. 前往 [Releases](https://github.com/wyjwyj114514-png/sanguo-plugin-windows/releases) 下载 `sanguo-plugin-windows-v1.3.exe`（Windows 10/11，零依赖直接双击运行）。
+1. 前往 [Releases](https://github.com/wyjwyj114514-png/sanguo-plugin-windows/releases) 下载 `sanguo-plugin-windows-v1.6.exe`（Windows 10/11，零依赖直接双击运行）。
 2. 首次启动会自动弹出配置窗口，填入 API 接口地址、你的 API Key 和模型名（默认 `https://api.deepseek.com/chat/completions` 与 `deepseek-flash`），点击 **保存配置并生效**。
 3. 切到微信、QQ、浏览器、记事本等任意输入框打完白话：
    - **方式 A**：直接点击输入框旁自动浮现的红色 **三国** 悬浮钮（可拖动调整相对偏移，右键可切换「智能跟随 / 固定位置」或隐藏）；
@@ -79,7 +79,7 @@ flowchart LR
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-产物输出在 `output\SanguoPlugin.exe` 与 `output\sanguo-plugin-windows-v1.3.exe`。运行内置自动化自检（含 Android v2.8 `SanguoRewriter.kt` 提示词逐字校验、配置读写、输出清洗、本地 HTTP 回路端到端请求与错误解析、`INPUT` 结构体 ABI、硬件扫描码、QQNT/微信 4.x 兜底锚点与离屏过滤、Qt5 薄光标、`TextPattern` 判空保护与悬浮钮非激活窗口样式）：
+产物输出在 `output\SanguoPlugin.exe` 与 `output\sanguo-plugin-windows-v1.6.exe`。运行内置自动化自检（含 Android v2.9 `SanguoRewriter.kt` 与 `Expansion.kt` 提示词逐字校验、`CorpusBank` 检索、配置读写、输出清洗、本地 HTTP 回路端到端请求与错误解析、`INPUT` 结构体 ABI、硬件扫描码、QQNT/微信 4.x 兜底锚点与离屏过滤、Qt5 薄光标、`TextPattern` 判空保护与悬浮钮非激活窗口样式）：
 
 ```powershell
 .\output\SanguoPlugin.exe --self-test --android-rewriter "..\sanguo-plugin-android\project\app\src\main\java\com\sanguo\plugin\SanguoRewriter.kt"
@@ -97,7 +97,9 @@ sanguo-plugin-windows/
     ├── app.manifest           # asInvoker + Per-Monitor V2 DPI 清单
     ├── NativeMethods.cs       # Win32 P/Invoke（热键、DPI、SendInput、GUIThreadInfo）
     ├── AppConfig.cs           # 配置持久化、Endpoint 迁移、开机自启与热键格式化
-    ├── SanguoRewriter.cs      # 与 Android v2.8 逐字一致的提示词、清洗与 HTTP 请求
+    ├── CorpusBank.cs          # 94 版 84 集原剧高文采强张力语感库（Style-RAG）
+    ├── Expansion.cs           # 弹性 1.5~2.2 倍渐进扩写、智能分段与单步回退
+    ├── SanguoRewriter.cs      # 与 Android v2.9 逐字一致的提示词、清洗与 HTTP 请求
     ├── EditorTracker.cs       # 后台 UIAutomation 输入框跟踪与密码框/候选窗避让
     ├── FloatingButtonForm.cs  # 不抢焦点的朱红金边「三国」悬浮钮
     ├── ToastForm.cs           # 不抢焦点的轻提示条

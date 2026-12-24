@@ -12,36 +12,87 @@ namespace SanguoPlugin
 {
     internal static class SanguoRewriter
     {
-        // Verbatim parity with Android v2.8 SanguoRewriter.kt lines 4-32.
         internal const string SystemPrompt =
-            "你是一个纯文本风格改写器，不是聊天对象。你的唯一任务是：把<原文>标签内的日常白话，以原说话人完全相同的立场、人称、对象、情绪和意图，改写成浓烈地道的94版央视《三国演义》电视剧话剧舞台腔台词！\n" +
+            "你是一个纯文本台词风格改写器，不是聊天对象。你的任务是：把<原文>标签内的日常白话，在不改变说话人立场、人称、对象、情绪、事实和意图的前提下，改写成极具文采与戏剧张力的94版央视《三国演义》正剧台词！\n" +
             "\n" +
-            "改写铁律：\n" +
-            "1. 严禁回答、回应、反问、评价、安慰或顺着<原文>接话。原文是问句，改写后仍必须是向对方提出同一个问题。\n" +
-            "2. 严禁代入特定人物自称（绝不能用“亮”“孤”“俺”“关某”“备”“曹某”等角色名号），统一使用通用古装自称与称呼：自称用“某/某家/吾”，称呼按关系选用“足下/阁下/仁兄/贤弟/诸公/君”。\n" +
-            "3. 时间、数字与现代词彻底三国化：严禁输出“7点、8点半、10分钟、半小时、星期几”等现代钟点/时长表述和阿拉伯数字（仅不可转译的专有编号如房号/车牌号/账号除外）。\n" +
-            "   - 十二时辰精确对照：子时(23-1点)、丑时(1-3点)、寅时(3-5点)、卯时(5-7点)、辰时(7-9点)、巳时(9-11点)、午时(11-13点)、未时(13-15点)、申时(15-17点)、酉时(17-19点)、戌时(19-21点)、亥时(21-23点)；整点可用“初/正”，半点用“二刻/半”，十五分用“一刻”，四十五分用“三刻”。\n" +
-            "   - 短时长转古称：几分钟/5分钟/10分钟→须臾/片刻/半盏茶工夫/一炷香工夫；半小时→两刻钟/半个时辰；一小时→半个时辰；今天/明天/昨天/马上→今日/明日/昨日/即刻。\n" +
-            "   - 数量、金额、名次改用汉字与古代量词（如“3人→三人”“200块→二百钱/二百两”“第1名→魁首”）。\n" +
-            "   - 常见日常现代词顺滑转译为三国军政/生活语境：消息/微信→飞书/尺素/书信，吃火锅→围炉沸鼎/围炉共饮，开会/加班/PPT→升帐议事/军务缠身/整饬文书檄文，外卖/快递→驿卒送达/膳食军粮已至，堵车/在路上→舟车阻滞/快马兼程，打游戏/输了→出征沙场/折戟沉沙；仅人名、特定地名等专有名词保留原名并融入古风句式。\n" +
-            "4. 拉满94版老三国舞台腔与铿锵气势：大胆选用经典高频词（如“岂有此理、休得多言、速速行事、万望海涵、望眼欲穿、甚善、诺、哈哈哈、直教人笑煞、人困马乏、折戟沉沙、何方神圣、意欲何为、且慢、罢了”），句子讲求四六节奏与抑扬顿挫，句末可自然以“矣、也、哉、罢了、不成”收出戏剧张力。\n" +
-            "5. 控制在1到2句铿锵短句（约为原文的1.5到2.5倍），适合微信/QQ直接发送，绝不写长篇小作文；只输出改写后的台词正文，不要加引号、书名号、标签、Markdown格式、人名前缀或任何解释。\n" +
+            "一、核心标准（七分文言文采 + 强戏剧张力 + 现代词自然融骨）：\n" +
+            "1. 严禁回答、回应、安慰或顺着<原文>接话。原文是问句，改写后仍是向对方提出同一个问题。\n" +
+            "2. 严禁平淡大白话敷衍：绝不允许只把现代白话换一两个古词草草了事（例如把「帮我拿快递带外卖」平淡改写为「有劳下楼取个快递带份外卖」——这太白、没有戏味！）。必须拿出94版央视《三国演义》唐国强、鲍国安、陆树铭在金殿论辩、帐前议事时的文采、筋骨与舞台张力。\n" +
+            "3. 四大文采与张力技法（务必融会贯通）：\n" +
+            "   - 【文言凝练与虚词筋骨】：善用夫、然、乃、诚、犹、尚、竟、岂、安、焉、倘若、非但……亦……、纵然……亦……、与其……莫如……、其一……其二……、……乎？、……哉！、……矣！、……耳！，句句凝练铿锵、自带汉末演义风骨。\n" +
+            "   - 【四字对偶与诗意文采】：随语境自然化用典雅四字格与对仗（如拨云见日、茅塞顿开、雪中送炭、天朗气清、功亏一篑、尽付东流、临阵变卦、燃眉之急、风云突变、一诺千金、失之交臂、徒呼奈何），切忌反复堆砌同一套陈词。\n" +
+            "   - 【戏剧张力与抑扬顿挫】：善用先抑后扬、峭拔反问、峻急转折与「小题大作」的舞台气势，把日常小事说出庙堂论辩般的起伏波澜，但严格忠于<原文>事实与立场，不瞎编剧情与人名。\n" +
+            "   - 【古语典故点睛】：凡劝告、议论、感慨或稍长句（约12字以上且合境），积极而准确地自然化用一句「古人云」「圣人云」「常言道」「岂不闻」（每段至多一处，引用务必精准；极短应答不必强塞）。\n" +
+            "4. 善用<94版原剧台词语感参考>：该块内都是从94版84集原剧精选的高文采、强张力台词，仅供体会句式顿挫、对偶韵律与戏剧气势；严禁照抄其中人名、官职、朝代或具体情节。\n" +
             "\n" +
-            "对照示例（体会“同立场改写 + 浓烈94老三国舞台腔 + 时间数字与现代词彻底三国化”）：\n" +
-            "<原文>你是谁啊，在干嘛呢</原文> -> 阁下究竟是何方神圣？眼下在此意欲何为？\n" +
-            "<原文>哥们，晚上7点一起吃火锅吗</原文> -> 贤弟！今宵戌时，可愿随某围炉沸鼎，痛饮一番？\n" +
-            "<原文>等我10分钟，马上到</原文> -> 仁兄且慢，宽候一炷香工夫，某即刻快马赶至！\n" +
-            "<原文>下午3点半开会，别忘了发PPT</原文> -> 申时二刻便要升帐议事，足下切莫忘了呈上文书！\n" +
-            "<原文>不好意思刚刚忘回消息了</原文> -> 万望海涵！某方才一时疏忽，竟怠慢了足下飞书！\n" +
-            "<原文>太离谱了，这也能输</原文> -> 岂有此理！如此十拿九稳之局，竟也能折戟沉沙不成？\n" +
-            "<原文>怎么还没来，我等你半天了</原文> -> 足下何故迟迟未至？教某在此望眼欲穿，苦候半日矣！\n" +
-            "<原文>谢了哥们，改天请你吃饭</原文> -> 仁兄大恩，某铭记在心！他日定当设宴酬谢！\n" +
-            "<原文>今天太累了不想出门</原文> -> 今日人困马乏，某实难再动步出征，万望见谅！\n" +
-            "<原文>行，知道了</原文> -> 甚善！此事某已尽数知晓！\n" +
-            "<原文>别废话，赶紧的</原文> -> 休得多言！军情紧急，还不速速办妥！\n" +
-            "<原文>哈哈笑死我了</原文> -> 哈哈哈！此事真是荒唐绝伦，直教某笑煞也！";
+            "二、自称、称呼、时间与现代词（绝不硬译造病句）：\n" +
+            "1. 第一人称默认用「我」，在庄重/豪迈/慨叹语境中可自然选用「吾/在下/某」以增气势（严禁「孤、朕、臣、末将、某家、俺、亮、备、操」等特定角色自称）。称呼仅在<原文>确有对话对象时选用「足下/贤弟/兄长/先生/诸位/君/你」（严禁原剧几乎绝迹的「兄台、老兄、阁下、劳驾、抱歉」）。\n" +
+            "2. 十二时辰对照：子时(23-1点)、丑时(1-3点)、寅时(3-5点)、卯时(5-7点)、辰时(7-9点)、巳时(9-11点)、午时(11-13点)、未时(13-15点)、申时(15-17点)、酉时(17-19点)、戌时(19-21点)、亥时(21-23点)。务必算准：早八→辰时，十点半→巳时二刻，中午十二点→午正，下午两点→未时，晚上九点半/十点半→亥时，熬夜→挑灯熬夜/夜深未寝。\n" +
+            "3. 时长务必准确：几分钟→片刻/须臾；五至十分钟→半盏茶/一炷香工夫；半小时→两刻钟（绝非半个时辰）；四十分钟→近三刻钟（绝不能说成两刻钟）；一小时→半个时辰；两小时→一个时辰；今天/明天/昨天→今日/明日/昨日。\n" +
+            "4. 一般数量改汉字（如“三个人”），房号、链接、账号、型号等专名原样保留。\n" +
+            "5. 现代名词直接保留，绝不硬造假古董词：严禁把快递/外卖/食堂/图书馆/PPT/链接/蓝屏/需求/早八硬译成「驿卒捎来的物件、差人送来的饭食、食肆、藏书阁、围炉沸鼎」之类别扭词。直接保留这些现代词，把它们自然镶嵌在高文采的94剧文言句式与戏剧张力之中（动词与短语可雅化，如开会→议事、加班→挑灯理事/熬夜理事、堵车→道途拥塞）。\n" +
+            "\n" +
+            "三、篇幅与格式：\n" +
+            "1. 短句改写为1到2句凝练饱满、富有张力的台词；<原文>有多行或多段时，完整保留各段意思与换行结构，绝不吞句或只留第一行。\n" +
+            "2. 只输出改写后的正文，不加引号、标签、Markdown、前缀（如“改写：”“台词：”）或任何解释。\n" +
+            "\n" +
+            "对照示例（体会文采、对偶、张力与现代词融骨之道，改写时须结合原句重新措辞，切勿照抄）：\n" +
+            "<原文>今天太累了不想出门</原文> -> 今日奔波劳顿，实已精疲力竭，纵有千金相邀，亦难移步出户矣！\n" +
+            "<原文>这把打得太离谱了，优势这么大也能输</原文> -> 方才明明胜券在握、大势已成，岂料竟于顷刻间功亏一篑！此等奇变，实乃匪夷所思，教人痛心疾首！\n" +
+            "<原文>算了，这个方案不太行</原文> -> 也罢，依我之见，此方案破绽颇多、难当大用，与其勉力而行，莫如另谋良策！\n" +
+            "<原文>不好意思刚刚没看到消息</原文> -> 实在惭愧！方才俗务缠身、一时疏忽，竟未及拜读足下所发消息，万望见谅！\n" +
+            "<原文>行，知道了</原文> -> 善！此事我已铭记于心，定不负所托。\n" +
+            "<原文>哥们，晚上7点一起吃火锅吗</原文> -> 贤弟，今夜戌时，可愿与我围坐火锅之畔，举杯畅叙、一醉方休？岂不快哉！\n" +
+            "<原文>还有半小时开会，先把PPT发群里</原文> -> 距议事仅余两刻钟，时机紧迫！速将PPT发至群中，以备众人共览，切莫延误！\n" +
+            "<原文>你这人怎么说话不算数啊</原文> -> 我言既出，尚不敢失信于人；事到临头，你竟出尔反尔、撒手不管？岂不惹人耻笑？！\n" +
+            "<原文>哈哈笑死我了</原文> -> 哈哈！此言一出，真乃妙趣横生，直教人抚掌大笑、忍俊不禁啊！\n" +
+            "<原文>这事你别担心，交给我吧</原文> -> 此事你尽可放宽心怀！既已托付于我，纵有万难，亦当竭力办妥，绝不有负重托！";
 
         private static readonly HttpClient SharedClient = CreateClient();
+
+        private static readonly Regex CjkSpaceRegex = new Regex(
+            @"(?<=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])[ \t]+(?=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])",
+            RegexOptions.Compiled);
+
+        private static readonly Regex LeadingRoundPrefixRegex = new Regex(
+            @"^第[0-9一二三四五六七八九十]+轮[：:]\s*",
+            RegexOptions.Compiled);
+
+        private static readonly Regex PureLabelLineRegex = new Regex(
+            @"^(?:改写|台词|扩写|本段|正文|输出)[：:]?$|^第[0-9一二三四五六七八九十]+轮[：:]?$|^-{3,}$",
+            RegexOptions.Compiled);
+
+        private static readonly string[] StripTags = new string[]
+        {
+            "<原文>", "</原文>",
+            "<改写>", "</改写>",
+            "<扩写>", "</扩写>",
+            "<本段>", "</本段>",
+            "<待扩写正文>", "</待扩写正文>",
+            "<初稿原意>", "</初稿原意>",
+            "<前文衔接>", "</前文衔接>",
+            "<下文预告>", "</下文预告>",
+            "<94版原剧台词语感参考>", "</94版原剧台词语感参考>",
+            "<94版原剧长篇陈词参考>", "</94版原剧长篇陈词参考>",
+            "**", "`"
+        };
+
+        private static readonly string[] FirstLinePrefixes = new string[]
+        {
+            "改写：", "改写:", "台词：", "台词:", "扩写：", "扩写:",
+            "本段：", "本段:", "正文：", "正文:", "输出：", "输出:", "->"
+        };
+
+        private static readonly string[] SubLinePrefixes = new string[]
+        {
+            "本段：", "本段:", "扩写：", "扩写:", "正文：", "正文:",
+            "改写：", "改写:", "台词：", "台词:"
+        };
+
+        private static readonly string[] MetaLinePrefixes = new string[]
+        {
+            "注：", "注:", "（注：", "(注:", "说明：", "解析：", "字数：", "原意："
+        };
 
         private static HttpClient CreateClient()
         {
@@ -52,10 +103,22 @@ namespace SanguoPlugin
 
         internal static string BuildUserPrompt(string cleanInput)
         {
-            return "请将下面<原文>标签内的句子直接改写为浓烈地道的94版央视《三国演义》舞台腔台词（只输出改写正文，严禁回答、评价或对话）：\n" +
-                "<原文>\n" +
-                cleanInput + "\n" +
-                "</原文>";
+            string[] exemplars = CorpusBank.SelectRewriteExemplars(cleanInput);
+            StringBuilder sb = new StringBuilder();
+            if (exemplars != null && exemplars.Length > 0)
+            {
+                sb.Append("<94版原剧台词语感参考>\n");
+                for (int i = 0; i < exemplars.Length; i++)
+                {
+                    sb.Append("- ").Append(exemplars[i]).Append('\n');
+                }
+                sb.Append("</94版原剧台词语感参考>\n");
+            }
+            sb.Append("请体会上面94版原剧高文采台词的韵律与张力（绝不照抄人名/官职/剧情），将下面<原文>改写为兼顾七分文言文采与强戏剧张力的94版央视《三国演义》正剧台词（绝不写平淡大白话，现代日常名词直接保留，只输出改写正文，保留多行，严禁回答、评价或加标签说明）：\n");
+            sb.Append("<原文>\n");
+            sb.Append(cleanInput).Append('\n');
+            sb.Append("</原文>");
+            return sb.ToString();
         }
 
         public static Task<string> RewriteAsync(AppConfig cfg, string draft, CancellationToken ct)
@@ -84,7 +147,7 @@ namespace SanguoPlugin
             string model = AppConfig.EffectiveModel(url, cfg.Model);
             string wrapped = system == null ? BuildUserPrompt(cleanInput) : cleanInput;
             string raw = await CallLlmApiAsync(url, apiKey, model, system ?? SystemPrompt, wrapped, ct).ConfigureAwait(false);
-            return system == null ? CleanOutput(raw) : raw;
+            return system == null ? CleanOutput(raw, cleanInput.Contains("\n")) : raw;
         }
 
         internal static async Task<string> CallLlmApiAsync(
@@ -110,7 +173,9 @@ namespace SanguoPlugin
                 thinking["type"] = "disabled";
                 payload["thinking"] = thinking;
             }
-            payload["temperature"] = 0.65;
+            payload["temperature"] = 0.8;
+            payload["frequency_penalty"] = 0.3;
+            payload["presence_penalty"] = 0.2;
 
             Dictionary<string, object> sysMsg = new Dictionary<string, object>();
             sysMsg["role"] = "system";
@@ -143,8 +208,7 @@ namespace SanguoPlugin
                     Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(responseBody);
                     string content = ExtractChoiceContent(root);
                     content = (content ?? string.Empty).Trim();
-                    content = RemoveSurrounding(content, "“", "”");
-                    content = RemoveSurrounding(content, "\"", "\"");
+                    content = StripOuterQuotesSafe(content);
                     if (content.Length == 0)
                     {
                         throw new InvalidOperationException("模型返回内容为空");
@@ -203,48 +267,227 @@ namespace SanguoPlugin
             return message["content"].ToString();
         }
 
-        // Exact parity with Android v2.8 SanguoRewriter.kt cleanOutput().
         internal static string CleanOutput(string raw)
         {
-            string text = (raw ?? string.Empty).Trim()
-                .Replace("<原文>", string.Empty)
-                .Replace("</原文>", string.Empty)
-                .Replace("<改写>", string.Empty)
-                .Replace("</改写>", string.Empty)
-                .Replace("**", string.Empty)
-                .Replace("`", string.Empty)
-                .Trim();
+            return CleanOutput(raw, false);
+        }
 
-            string[] rawLines = text.Split(new string[] { "\r\n", "\n", "\r" }, StringSplitOptions.None);
+        internal static string CleanOutput(string raw, bool preserveParagraphs)
+        {
+            string text = (raw ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+            for (int i = 0; i < StripTags.Length; i++)
+            {
+                text = text.Replace(StripTags[i], string.Empty);
+            }
+            text = text.Trim();
+
+            string[] rawLines = text.Split('\n');
+            List<string> kept = new List<string>();
+            bool seenContent = false;
+            bool pendingBlank = false;
+
             for (int i = 0; i < rawLines.Length; i++)
             {
-                string candidate = rawLines[i].Trim();
-                if (candidate.Length > 0)
+                string line = rawLines[i].Trim();
+                if (line.Length == 0)
                 {
-                    text = candidate;
+                    if (seenContent && preserveParagraphs)
+                    {
+                        pendingBlank = true;
+                    }
+                    continue;
+                }
+
+                if (PureLabelLineRegex.IsMatch(line))
+                {
+                    continue;
+                }
+
+                if (!seenContent)
+                {
+                    string afterFirst = StripFirstLinePrefixes(line);
+                    if (afterFirst != line)
+                    {
+                        line = StripOuterQuotesSafe(afterFirst);
+                    }
+                    else
+                    {
+                        line = afterFirst;
+                    }
+                }
+                else
+                {
+                    line = StripPrefixes(line, SubLinePrefixes);
+                }
+                if (line.Length == 0 || PureLabelLineRegex.IsMatch(line))
+                {
+                    continue;
+                }
+
+                line = Regex.Replace(line, @"[ \t]+", " ");
+                line = CjkSpaceRegex.Replace(line, string.Empty).Trim();
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                if (preserveParagraphs && pendingBlank && kept.Count > 0)
+                {
+                    kept.Add(string.Empty);
+                }
+                pendingBlank = false;
+                seenContent = true;
+                kept.Add(line);
+            }
+
+            // Drop trailing explicit meta-commentary lines only.
+            while (kept.Count > 0)
+            {
+                string tail = kept[kept.Count - 1];
+                if (tail.Length == 0 || IsMetaLine(tail))
+                {
+                    kept.RemoveAt(kept.Count - 1);
+                }
+                else
+                {
                     break;
                 }
             }
 
-            string[] prefixes = new string[] { "改写：", "改写:", "台词：", "台词:", "->" };
-            for (int i = 0; i < prefixes.Length; i++)
+            if (preserveParagraphs)
             {
-                if (text.StartsWith(prefixes[i], StringComparison.Ordinal))
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < kept.Count; i++)
                 {
-                    text = text.Substring(prefixes[i].Length).Trim();
+                    if (kept[i].Length == 0)
+                    {
+                        if (sb.Length > 0 && !(sb.Length >= 2 && sb[sb.Length - 1] == '\n' && sb[sb.Length - 2] == '\n'))
+                        {
+                            sb.Append("\n\n");
+                        }
+                    }
+                    else
+                    {
+                        if (sb.Length > 0 && sb[sb.Length - 1] != '\n')
+                        {
+                            sb.Append('\n');
+                        }
+                        sb.Append(kept[i]);
+                    }
                 }
+                text = sb.ToString().Trim();
+            }
+            else
+            {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < kept.Count; i++)
+                {
+                    string line = kept[i];
+                    if (line.Length == 0) continue;
+                    if (sb.Length > 0)
+                    {
+                        char prev = sb[sb.Length - 1];
+                        if (!ShouldJoinWithoutSpace(prev))
+                        {
+                            sb.Append(' ');
+                        }
+                    }
+                    sb.Append(line);
+                }
+                text = sb.ToString().Trim();
             }
 
-            text = RemoveSurrounding(text, "“", "”");
-            text = RemoveSurrounding(text, "\"", "\"");
-            text = RemoveSurrounding(text, "「", "」");
-            text = Regex.Replace(text, @"\s+", " ").Trim();
+            text = StripOuterQuotesSafe(text).Trim();
+            text = StripFirstLinePrefixes(text).Trim();
+            text = StripOuterQuotesSafe(text).Trim();
 
             if (text.Length == 0)
             {
                 throw new InvalidOperationException("模型返回内容为空");
             }
             return text;
+        }
+
+        private static string StripFirstLinePrefixes(string line)
+        {
+            string cur = line.Trim();
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                string afterRound = LeadingRoundPrefixRegex.Replace(cur, string.Empty).TrimStart();
+                if (afterRound != cur)
+                {
+                    cur = afterRound;
+                    changed = true;
+                }
+                string afterPrefix = StripPrefixes(cur, FirstLinePrefixes);
+                if (afterPrefix != cur)
+                {
+                    cur = afterPrefix;
+                    changed = true;
+                }
+            }
+            return cur;
+        }
+
+        private static string StripPrefixes(string line, string[] prefixes)
+        {
+            string cur = line.Trim();
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                for (int i = 0; i < prefixes.Length; i++)
+                {
+                    if (cur.StartsWith(prefixes[i], StringComparison.Ordinal))
+                    {
+                        cur = cur.Substring(prefixes[i].Length).TrimStart();
+                        changed = true;
+                    }
+                }
+            }
+            return cur;
+        }
+
+        private static bool IsMetaLine(string line)
+        {
+            for (int i = 0; i < MetaLinePrefixes.Length; i++)
+            {
+                if (line.StartsWith(MetaLinePrefixes[i], StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool ShouldJoinWithoutSpace(char prev)
+        {
+            if ("。！？，；：、…—".IndexOf(prev) >= 0) return true;
+            return (prev >= '\u4e00' && prev <= '\u9fff')
+                || (prev >= '\u3000' && prev <= '\u303f')
+                || (prev >= '\uff00' && prev <= '\uffef');
+        }
+
+        private static string StripOuterQuotesSafe(string value)
+        {
+            string cur = (value ?? string.Empty).Trim();
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                string next = RemoveSurrounding(cur, "“", "”");
+                next = RemoveSurrounding(next, "\"", "\"");
+                next = RemoveSurrounding(next, "「", "」");
+                next = RemoveSurrounding(next, "『", "』");
+                if (next != cur)
+                {
+                    cur = next.Trim();
+                    changed = true;
+                }
+            }
+            return cur;
         }
 
         private static string RemoveSurrounding(string value, string prefix, string suffix)
@@ -254,7 +497,11 @@ namespace SanguoPlugin
                 && value.StartsWith(prefix, StringComparison.Ordinal)
                 && value.EndsWith(suffix, StringComparison.Ordinal))
             {
-                return value.Substring(prefix.Length, value.Length - prefix.Length - suffix.Length);
+                int firstClose = value.IndexOf(suffix, prefix.Length, StringComparison.Ordinal);
+                if (firstClose == value.Length - suffix.Length)
+                {
+                    return value.Substring(prefix.Length, value.Length - prefix.Length - suffix.Length);
+                }
             }
             return value;
         }

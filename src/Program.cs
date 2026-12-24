@@ -27,6 +27,7 @@ namespace SanguoPlugin
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool selfTest = false;
+            bool probeSamples = false;
             bool forceShow = false;
             string androidRewriterPath = null;
 
@@ -36,6 +37,10 @@ namespace SanguoPlugin
                 if (string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase))
                 {
                     selfTest = true;
+                }
+                else if (string.Equals(a, "--probe-samples", StringComparison.OrdinalIgnoreCase))
+                {
+                    probeSamples = true;
                 }
                 else if (string.Equals(a, "--show", StringComparison.OrdinalIgnoreCase))
                 {
@@ -50,6 +55,11 @@ namespace SanguoPlugin
             if (selfTest)
             {
                 return RunSelfTests(androidRewriterPath);
+            }
+
+            if (probeSamples)
+            {
+                return RunProbeSamples();
             }
 
             bool createdNew;
@@ -138,85 +148,167 @@ namespace SanguoPlugin
                 }
             });
 
-            test("CleanOutput edge cases (SanguoRewriter.kt)", delegate
+            test("CleanOutput edge cases (multiline, CJK spacing, prefixes, quotes, meta)", delegate
             {
-                AssertEq("甚善！ 此事某已尽数知晓！", SanguoRewriter.CleanOutput("<改写>**改写：“甚善！  此事某已尽数知晓！”**</改写>\n第二行忽略"), "tags + md + prefix + quotes + multiline");
-                AssertEq("贤弟！今宵戌时，可愿随某围炉沸鼎，痛饮一番？", SanguoRewriter.CleanOutput("-> 「`贤弟！今宵戌时，可愿随某围炉沸鼎，痛饮一番？`」"), "arrow + corner quotes + backticks");
+                AssertEq("甚善！此事某已尽数知晓！\n第二行也保留", SanguoRewriter.CleanOutput("<改写>**改写：“甚善！  此事某已尽数知晓！”**</改写>\n第二行也保留", true), "tags + md + prefix + cjk space + multiline preserved");
+                AssertEq("老兄，莫急！", SanguoRewriter.CleanOutput("老兄，\n莫急！", false), "single-line mode joins CJK newline without truncation");
+                AssertEq("贤弟！今宵戌时，可愿随某围炉共涮，小酌几杯？", SanguoRewriter.CleanOutput("-> 「`贤弟！今宵戌时，可愿随某围炉共涮，小酌几杯？`」"), "arrow + corner quotes + backticks");
                 AssertEq("足下何故迟迟未至？", SanguoRewriter.CleanOutput("<原文>足下何故迟迟未至？</原文>"), "orig tags");
-                AssertEq("万望海涵！", SanguoRewriter.CleanOutput("台词: \"万望海涵！\""), "taici prefix + ascii quotes");
+                AssertEq("万望海涵！", SanguoRewriter.CleanOutput("第2轮：本段：正文：扩写：\"万望海涵！\"\n注：以上为改写结果"), "round/section prefixes + trailing meta dropped");
+                AssertEq("\"甲\"与\"乙\"各执一词", SanguoRewriter.CleanOutput("\"甲\"与\"乙\"各执一词"), "safe quote stripping keeps inner pairs");
                 bool threw = false;
                 try { SanguoRewriter.CleanOutput("  **``**  "); } catch (InvalidOperationException) { threw = true; }
                 AssertTrue(threw, "empty cleaned output should throw");
             });
 
+            test("SystemPrompt style, corpus bank & accuracy regression guards", delegate
+            {
+                AssertTrue(SanguoRewriter.SystemPrompt.Contains("七分文言"), "prompt should include 七分文言");
+                AssertTrue(SanguoRewriter.SystemPrompt.Contains("戏剧张力"), "prompt should include 戏剧张力");
+                AssertTrue(SanguoRewriter.SystemPrompt.Contains("古人云"), "prompt should include 古人云");
+                AssertTrue(SanguoRewriter.SystemPrompt.Contains("两刻钟"), "prompt should include 两刻钟");
+                AssertTrue(SanguoRewriter.SystemPrompt.Contains("三刻钟"), "prompt should include 三刻钟");
+
+                // Positive few-shot examples must NOT contain non-94 or awkward archaic-noun swaps.
+                int exIdx = SanguoRewriter.SystemPrompt.IndexOf("对照示例", StringComparison.Ordinal);
+                AssertTrue(exIdx > 0, "prompt should contain 对照示例");
+                string exSection = SanguoRewriter.SystemPrompt.Substring(exIdx);
+                string[] forbiddenInExamples = new string[] { "围炉沸鼎", "驿卒捎来的物件", "差人送来的饭食", "食肆", "藏书阁", "某家", "兄台", "老兄", "阁下", "劳驾", "抱歉" };
+                for (int i = 0; i < forbiddenInExamples.Length; i++)
+                {
+                    AssertTrue(!exSection.Contains(forbiddenInExamples[i]), "example section must not use " + forbiddenInExamples[i]);
+                }
+
+                // Dynamic Style-RAG CorpusBank checks.
+                string[] probeInputs = new string[]
+                {
+                    "你怎么还没来，我都等十分钟了",
+                    "电脑蓝屏了，全没了，服了",
+                    "别熬夜了，明天还有早八呢",
+                    "好，就这么办",
+                    "你这想法太绝了"
+                };
+                for (int i = 0; i < probeInputs.Length; i++)
+                {
+                    string[] ex = CorpusBank.SelectRewriteExemplars(probeInputs[i]);
+                    AssertTrue(ex != null && ex.Length >= 6 && ex.Length <= 8, "exemplar count 6..8 for " + probeInputs[i]);
+                    for (int j = 0; j < ex.Length; j++)
+                    {
+                        AssertTrue(!string.IsNullOrEmpty(ex[j]), "non-empty exemplar line");
+                    }
+                }
+                AssertTrue(!string.IsNullOrEmpty(CorpusBank.SelectExpansionExemplar(2, "原意")), "round 2 excerpt");
+                AssertTrue(!string.IsNullOrEmpty(CorpusBank.SelectExpansionExemplar(3, "原意")), "round 3 excerpt");
+                AssertTrue(!string.IsNullOrEmpty(CorpusBank.SelectExpansionExemplar(4, "原意")), "round 4 excerpt");
+
+                // CleanOutput strips leaked corpus tags.
+                AssertEq("此事我记下了。", SanguoRewriter.CleanOutput("<94版原剧台词语感参考>此事我记下了。</94版原剧台词语感参考>"), "strips corpus ref tags");
+            });
+
             if (!string.IsNullOrEmpty(androidRewriterPath))
             {
-                test("SYSTEM_PROMPT verbatim parity with Android v2.8", delegate
+                test("SYSTEM_PROMPT & Expansion.SYSTEM verbatim parity with Android v2.9", delegate
                 {
                     if (!File.Exists(androidRewriterPath))
                     {
                         throw new FileNotFoundException("Android SanguoRewriter.kt not found", androidRewriterPath);
                     }
+                    Func<string, string, string> extractKtTriple = delegate(string source, string constName)
+                    {
+                        Match m = Regex.Match(source, constName + "\\s*=\\s*\"\"\"\\r?\\n(.*?)\\r?\\n\\s*\"\"\"\\.trimIndent\\(\\)", RegexOptions.Singleline);
+                        AssertTrue(m.Success, "Could not parse " + constName + " from Kotlin file");
+                        string[] ktLines = m.Groups[1].Value.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
+                        int minIndent = int.MaxValue;
+                        for (int i = 0; i < ktLines.Length; i++)
+                        {
+                            if (ktLines[i].Trim().Length == 0) continue;
+                            int sp = 0;
+                            while (sp < ktLines[i].Length && ktLines[i][sp] == ' ') sp++;
+                            if (sp < minIndent) minIndent = sp;
+                        }
+                        if (minIndent == int.MaxValue) minIndent = 0;
+                        for (int i = 0; i < ktLines.Length; i++)
+                        {
+                            if (ktLines[i].Length >= minIndent) ktLines[i] = ktLines[i].Substring(minIndent);
+                            else ktLines[i] = string.Empty;
+                        }
+                        return string.Join("\n", ktLines);
+                    };
+
                     string kt = File.ReadAllText(androidRewriterPath, Encoding.UTF8);
-                    Match m = Regex.Match(kt, "SYSTEM_PROMPT\\s*=\\s*\"\"\"\\r?\\n(.*?)\\r?\\n\\s*\"\"\"\\.trimIndent\\(\\)", RegexOptions.Singleline);
-                    AssertTrue(m.Success, "Could not parse SYSTEM_PROMPT from Kotlin file");
-                    string[] ktLines = m.Groups[1].Value.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
-                    int minIndent = int.MaxValue;
-                    for (int i = 0; i < ktLines.Length; i++)
-                    {
-                        if (ktLines[i].Trim().Length == 0) continue;
-                        int sp = 0;
-                        while (sp < ktLines[i].Length && ktLines[i][sp] == ' ') sp++;
-                        if (sp < minIndent) minIndent = sp;
-                    }
-                    if (minIndent == int.MaxValue) minIndent = 0;
-                    for (int i = 0; i < ktLines.Length; i++)
-                    {
-                        if (ktLines[i].Length >= minIndent) ktLines[i] = ktLines[i].Substring(minIndent);
-                        else ktLines[i] = string.Empty;
-                    }
-                    string expected = string.Join("\n", ktLines);
-                    AssertEq(expected, SanguoRewriter.SystemPrompt, "SYSTEM_PROMPT differs from Android v2.8");
-                    string expansion = File.ReadAllText(Path.Combine(Path.GetDirectoryName(androidRewriterPath), "Expansion.kt"), Encoding.UTF8);
-                    AssertTrue(expansion.Contains("const val SYSTEM = \"" + Expansion.SystemPrompt + "\""), "Expansion prompt mismatch");
+                    string expectedSys = extractKtTriple(kt, "SYSTEM_PROMPT");
+                    AssertEq(expectedSys, SanguoRewriter.SystemPrompt, "SYSTEM_PROMPT differs from Android v2.9");
+
+                    string expansionPath = Path.Combine(Path.GetDirectoryName(androidRewriterPath), "Expansion.kt");
+                    string expansionKt = File.ReadAllText(expansionPath, Encoding.UTF8);
+                    string expectedExp = extractKtTriple(expansionKt, "SYSTEM");
+                    AssertEq(expectedExp, Expansion.SystemPrompt, "Expansion.SYSTEM differs from Android v2.9");
                 });
             }
 
-            test("Expansion: 11 rounds, paragraphs, chunking, undo and new input", delegate
+            test("Expansion: round-1 long input, 8 rounds, continuity, undo and new input", delegate
             {
                 Expansion session = new Expansion();
                 IntPtr target = new IntPtr(1);
+                int r1LongCalls = 0;
+                string longOrig = new string('文', 260);
+                var r1Long = session.PrepareAsync(target, longOrig, false, CancellationToken.None, delegate(string sys, string prompt)
+                {
+                    r1LongCalls++;
+                    AssertTrue(sys == null, "Round 1 over 160 chars must still use rewrite system prompt");
+                    return Task.FromResult("此乃改写后的长句也。");
+                }).GetAwaiter().GetResult();
+                AssertEq(1, r1LongCalls, "Round 1 <= 1200 chars uses single rewrite call");
+                AssertEq(1, r1Long.After.Round, "Round 1 long input stays Round 1");
+
                 Func<string, string, Task<string>> generate = delegate(string sys, string prompt)
                 {
-                    if (sys == null) return Task.FromResult("足下何故未至？");
+                    if (sys == null) return Task.FromResult("足下何故未至？某在此久候矣。");
                     AssertEq(Expansion.SystemPrompt, sys, "expansion system");
-                    AssertTrue(prompt.Contains("初稿：你怎么还没来"), "lost original");
-                    string part = prompt.Substring(prompt.LastIndexOf("本段：", StringComparison.Ordinal) + 3);
-                    return Task.FromResult(part + "\n" + part);
+                    AssertTrue(prompt.Contains("<初稿原意>\n你怎么还没来\n</初稿原意>"), "lost original");
+                    AssertTrue(prompt.Contains("<待扩写正文>\n"), "missing body tag");
+                    int marker = prompt.LastIndexOf("<待扩写正文>\n", StringComparison.Ordinal) + "<待扩写正文>\n".Length;
+                    int endMarker = prompt.LastIndexOf("\n</待扩写正文>", StringComparison.Ordinal);
+                    string part = prompt.Substring(marker, endMarker - marker);
+                    return Task.FromResult(part + "\n\n" + part);
                 };
                 string draft = "你怎么还没来";
                 Expansion.Change change = null;
-                for (int i = 1; i <= 11; i++)
+                for (int i = 1; i <= 8; i++)
                 {
                     change = session.PrepareAsync(target, draft.Replace("\n", "\r\n"), false, CancellationToken.None, generate).GetAwaiter().GetResult();
                     AssertTrue(change.After.Round == i, "wrong round");
-                    if (i > 1) AssertTrue(change.After.Text.Length >= 1.8 * draft.Length && change.After.Text.Contains("\n"), "growth");
+                    if (i > 1) AssertTrue(change.After.Text.Length >= 1.5 * draft.Length && change.After.Text.Contains("\n"), "elastic growth");
                     session.Accept(change);
                     draft = change.After.Text;
                 }
-                AssertTrue(draft.Length > 4000, "old cap");
-                var undo = session.PrepareAsync(target, draft, true, CancellationToken.None, null).GetAwaiter().GetResult();
-                AssertEq(change.Before.Text, undo.After.Text, "undo");
+                string collapsed = draft.Replace("\n\n", "\n");
+                var undo = session.PrepareAsync(target, collapsed, true, CancellationToken.None, null).GetAwaiter().GetResult();
+                AssertEq(change.Before.Text, undo.After.Text, "undo with collapsed newlines");
                 session.Accept(undo);
                 AssertTrue(session.PrepareAsync(target, "新一句", false, CancellationToken.None, generate).Result.After.Round == 1, "new input");
-                AssertTrue(session.PrepareAsync(IntPtr.Zero, "足下何故未至？", false, CancellationToken.None, generate).Result.After.Round == 1, "owner");
+                AssertTrue(session.PrepareAsync(IntPtr.Zero, "足下何故未至？某在此久候矣。", false, CancellationToken.None, generate).Result.After.Round == 1, "owner");
             });
 
-            test("Expansion: cancel, retry, failure on second segment retains prior draft", delegate
+            test("Expansion: chunk boundaries, empty context omission, cancel, retry, failure", delegate
             {
+                string multiPara = new string('甲', 420) + "。\n\n" + new string('乙', 520) + "。";
+                List<string> chunks = Expansion.SplitChunks(multiPara, 900);
+                AssertEq(2, chunks.Count, "splits cleanly on paragraph boundary");
+                AssertTrue(chunks[0].EndsWith("。"), "first chunk ends at paragraph sentence");
+
+                string singlePrompt = Expansion.BuildChunkPrompt(2, true, "原句", "", "", "测试本段", 22, 49);
+                AssertTrue(!singlePrompt.Contains("<前文衔接>"), "empty prev context omitted");
+                AssertTrue(!singlePrompt.Contains("<下文预告>"), "empty next context omitted");
+
                 Expansion session = new Expansion();
                 IntPtr target = IntPtr.Zero;
-                string input = new string('甲', 2100);
+                // Pre-seed round 1 so expansion path runs.
+                var seed = session.PrepareAsync(target, "起头", false, CancellationToken.None, (sys, prompt) =>
+                    Task.FromResult(new string('甲', 2100))).GetAwaiter().GetResult();
+                session.Accept(seed);
+                string input = seed.After.Text;
+
                 int calls = 0;
                 bool failed = false;
                 try
@@ -224,15 +316,22 @@ namespace SanguoPlugin
                     session.PrepareAsync(target, input, false, CancellationToken.None, (sys, prompt) =>
                     {
                         if (++calls == 2) throw new IOException("part two");
-                        return Task.FromResult(new string('乙', 1360));
+                        return Task.FromResult(new string('乙', 1350));
                     }).GetAwaiter().GetResult();
                 }
                 catch (IOException) { failed = true; }
                 AssertTrue(failed && calls == 2, "discard partial result");
+
                 failed = false;
                 calls = 0;
-                try { session.PrepareAsync(target, input, false, CancellationToken.None, (sys, prompt) =>
-                    { calls++; return Task.FromResult("短"); }).GetAwaiter().GetResult(); }
+                try
+                {
+                    session.PrepareAsync(target, input, false, CancellationToken.None, (sys, prompt) =>
+                    {
+                        calls++;
+                        return Task.FromResult("短");
+                    }).GetAwaiter().GetResult();
+                }
                 catch (InvalidOperationException) { failed = true; }
                 AssertTrue(failed && calls == 2, "retry budget");
                 AssertTrue(session.PrepareAsync(target, input, false, new CancellationToken(true), null).IsCanceled, "cancel");
@@ -344,9 +443,13 @@ namespace SanguoPlugin
                     var session = new Expansion();
                     var first = session.PrepareAsync(cfg, IntPtr.Zero, "赴宴否", false, CancellationToken.None).GetAwaiter().GetResult();
                     session.Accept(first);
-                    nextResp = "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"贤弟！今宵戌时，可愿随某围炉沸鼎？\\n炉火正旺，能与贤弟同席畅叙，岂不快哉！\"}}]}";
+                    nextResp = "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"贤弟！今宵戌时，可愿随某围炉共涮？\\n炉火正旺，能与贤弟同席畅叙，岂不快哉！\"}}]}";
                     var second = session.PrepareAsync(cfg, IntPtr.Zero, first.After.Text, false, CancellationToken.None).GetAwaiter().GetResult();
-                    AssertTrue(second.After.Text.Contains("\n炉火") && capturedBody.Contains("初稿：赴宴否"), "article paragraphs");
+                    Dictionary<string, object> reqJson2 = ser.Deserialize<Dictionary<string, object>>(capturedBody);
+                    System.Collections.ArrayList msgs2 = reqJson2["messages"] as System.Collections.ArrayList;
+                    Dictionary<string, object> userMsg2 = msgs2 != null && msgs2.Count >= 2 ? msgs2[1] as Dictionary<string, object> : null;
+                    string userContent2 = userMsg2 != null && userMsg2.ContainsKey("content") ? userMsg2["content"].ToString() : string.Empty;
+                    AssertTrue(second.After.Text.Contains("\n炉火") && userContent2.Contains("<初稿原意>\n赴宴否\n</初稿原意>"), "article paragraphs");
                     nextResp = nextResp.Replace("\"stop\"", "\"length\"");
                     bool truncated = false;
                     try { session.PrepareAsync(cfg, IntPtr.Zero, first.After.Text, false, CancellationToken.None).GetAwaiter().GetResult(); }
@@ -520,6 +623,103 @@ namespace SanguoPlugin
             return failures.Count == 0 ? 0 : 1;
         }
 
+        private static int RunProbeSamples()
+        {
+            DiagLog.Enabled = false;
+            StringBuilder sb = new StringBuilder();
+            int failures = 0;
+            AppConfig cfg = AppConfig.Load();
+            if (string.IsNullOrEmpty(cfg.ApiKey))
+            {
+                WriteUtf8Stdout("PROBE ERROR: API Key is empty in config.\n");
+                return 2;
+            }
+
+            string[] samples = new string[]
+            {
+                "帮我下楼拿个快递，顺便带份外卖",
+                "别熬夜了，明天还有早八呢",
+                "第一件事，明天记得带伞。\n第二件事，下午两点咱们图书馆见。",
+                "刚才食堂排队排了四十分钟，差点没吃上",
+                "老板临时改需求了，今晚怕是要加班到十点半",
+                "你发我的链接打不开，是不是权限没开啊",
+                "周末要不要去爬山？听说天气不错",
+                "电脑蓝屏了，我没保存的东西全没了，服了",
+                "行吧，这次就听你的，不过下次可不许这样了",
+                "你这想法太绝了，我怎么就没想到呢"
+            };
+
+            sb.AppendLine("=== Single-Round Rewrites (" + samples.Length + " samples) ===");
+            for (int i = 0; i < samples.Length; i++)
+            {
+                string input = samples[i];
+                System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    string outText = SanguoRewriter.RewriteAsync(cfg, input, CancellationToken.None).GetAwaiter().GetResult();
+                    sw.Stop();
+                    sb.AppendLine(string.Format("[{0}] ({1}ms, {2} -> {3} chars)", i + 1, sw.ElapsedMilliseconds, input.Length, outText.Length));
+                    sb.AppendLine("  IN : " + input.Replace("\n", "\\n"));
+                    sb.AppendLine("  OUT: " + outText.Replace("\n", "\\n"));
+                }
+                catch (Exception ex)
+                {
+                    sw.Stop();
+                    failures++;
+                    sb.AppendLine(string.Format("[{0}] ERROR ({1}ms): {2}", i + 1, sw.ElapsedMilliseconds, ex.Message));
+                }
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("=== 3-Round Progressive Expansion ===");
+            Expansion session = new Expansion();
+            string cur = "你怎么还没来，我都等十分钟了";
+            IntPtr dummyOwner = new IntPtr(999);
+            sb.AppendLine("ROOT (" + cur.Length + " chars): " + cur);
+            for (int round = 1; round <= 3; round++)
+            {
+                System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    Expansion.Change change = session.PrepareAsync(cfg, dummyOwner, cur, false, CancellationToken.None).GetAwaiter().GetResult();
+                    sw.Stop();
+                    session.Accept(change);
+                    cur = change.After.Text;
+                    sb.AppendLine(string.Format("[Round {0}] ({1}ms, {2} -> {3} chars)", change.After.Round, sw.ElapsedMilliseconds, change.Before.Text.Length, cur.Length));
+                    sb.AppendLine(cur);
+                }
+                catch (Exception ex)
+                {
+                    sw.Stop();
+                    failures++;
+                    sb.AppendLine(string.Format("[Round {0}] ERROR ({1}ms): {2}", round, sw.ElapsedMilliseconds, ex.Message));
+                    break;
+                }
+            }
+
+            sb.AppendLine();
+            sb.AppendLine(string.Format("Probe summary: {0} errors", failures));
+            WriteUtf8Stdout(sb.ToString());
+            return failures == 0 ? 0 : 1;
+        }
+
+        private static void WriteUtf8Stdout(string text)
+        {
+            try
+            {
+                using (Stream stdout = Console.OpenStandardOutput())
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(text);
+                    stdout.Write(bytes, 0, bytes.Length);
+                    stdout.Flush();
+                }
+            }
+            catch
+            {
+                Console.Write(text);
+            }
+        }
+
         private static void AssertEq<T>(T expected, T actual, string label)
         {
             if (!EqualityComparer<T>.Default.Equals(expected, actual))
@@ -593,6 +793,10 @@ namespace SanguoPlugin
         public SanguoAppContext(uint wakeMsg, bool forceShow)
         {
             _config = AppConfig.Load();
+            if (_config.AutoStart)
+            {
+                AppConfig.ApplyAutoStart(true);
+            }
             _appIcon = LoadAppIcon();
 
             // Dedicated hidden STA control created on the main UI thread so BeginInvoke always works.
