@@ -246,7 +246,7 @@ namespace SanguoPlugin
 
             if (!string.IsNullOrEmpty(androidRewriterPath))
             {
-                test("SYSTEM_PROMPT & Expansion.SYSTEM verbatim parity with Android v2.9.1", delegate
+                test("SYSTEM_PROMPT & Expansion.SYSTEM verbatim parity with Android v3.2", delegate
                 {
                     if (!File.Exists(androidRewriterPath))
                     {
@@ -278,16 +278,17 @@ namespace SanguoPlugin
                     string expectedSys = extractKtTriple(kt, "SYSTEM_PROMPT");
                     AssertEq(extractKtTriple(kt, "DIRECTIVE_RULE"), SanguoRewriter.DirectiveRule, "directive rule parity");
                     AssertEq(extractKtTriple(kt, "COMPOSE_PROMPT"), SanguoRewriter.ComposePrompt, "composition prompt parity");
-                    AssertEq(expectedSys, SanguoRewriter.SystemPrompt, "SYSTEM_PROMPT differs from Android v2.9.1");
+                    AssertEq(extractKtTriple(kt, "REVISE_PROMPT"), SanguoRewriter.RevisePrompt, "revision prompt parity");
+                    AssertEq(expectedSys, SanguoRewriter.SystemPrompt, "SYSTEM_PROMPT differs from Android v3.2");
 
                     string expansionPath = Path.Combine(Path.GetDirectoryName(androidRewriterPath), "Expansion.kt");
                     string expansionKt = File.ReadAllText(expansionPath, Encoding.UTF8);
                     string expectedExp = extractKtTriple(expansionKt, "SYSTEM");
-                    AssertEq(expectedExp, Expansion.SystemPrompt, "Expansion.SYSTEM differs from Android v2.9.1");
+                    AssertEq(expectedExp, Expansion.SystemPrompt, "Expansion.SYSTEM differs from Android v3.2");
                 });
             }
 
-            test("One-shot instructions: separate body, preserve original on undo, expire on expansion", delegate
+            test("Instructions: separate body, preserve intent on expansion and original on undo", delegate
             {
                 var session = new Expansion();
                 var ct = CancellationToken.None;
@@ -295,8 +296,8 @@ namespace SanguoPlugin
                 string input = "# 委婉些 #快#十字以内#来";
                 var first = session.PrepareAsync(owner, input, false, ct, (sys, prompt) =>
                 {
-                    AssertTrue(sys == SanguoRewriter.SystemPrompt + "\n" + SanguoRewriter.DirectiveRule, "style");
-                    AssertEq("<本次要求>\n委婉些\n十字以内\n</本次要求>\n" + SanguoRewriter.BuildUserPrompt("快来"), prompt, "body only");
+                    AssertTrue(sys == SanguoRewriter.RevisePrompt + "\n" + SanguoRewriter.DirectiveRule, "style");
+                    AssertTrue(prompt.StartsWith("<本次要求>\n委婉些\n十字以内\n</本次要求>") && prompt.EndsWith("<原文>\n快来\n</原文>"), "body only");
                     return Task.FromResult("<本次要求>委婉些</本次要求>\n望君速来！#十字以内#");
                 }).GetAwaiter().GetResult();
                 AssertEq("望君速来！", first.After.Text, "echo removed");
@@ -305,7 +306,7 @@ namespace SanguoPlugin
                 AssertEq(input, session.PrepareAsync(owner, first.After.Text, true, ct, null).Result.After.Text, "undo");
                 session.PrepareAsync(owner, first.After.Text, false, ct, (sys, prompt) =>
                 {
-                    AssertTrue(sys == Expansion.SystemPrompt && !prompt.Contains("委婉些") && !prompt.Contains("十字以内"), "expired");
+                    AssertTrue(sys == Expansion.SystemPrompt && prompt.Contains("委婉些") && !prompt.Contains("十字以内"), "expired");
                     return Task.FromResult("事已至此，实乃刻不容缓，望君速来相助，莫误大事！");
                 }).GetAwaiter().GetResult();
             });
@@ -316,16 +317,58 @@ namespace SanguoPlugin
                 var first = session.PrepareAsync(IntPtr.Zero, "#鼓舞队友##简短#", false, CancellationToken.None, (sys, prompt) =>
                 {
                     AssertTrue(sys == SanguoRewriter.ComposePrompt + "\n" + SanguoRewriter.DirectiveRule && sys.Contains("94版"), "compose style");
-                    AssertEq("<本次要求>\n鼓舞队友\n简短\n</本次要求>", prompt, "no source text");
+                    AssertTrue(prompt.StartsWith("<本次要求>\n鼓舞队友\n简短\n</本次要求>") && !prompt.Contains("<原文>") && prompt.Contains("<94版原剧台词语感参考>"), "compose references");
                     return Task.FromResult("诸位齐心！\n此战必胜！");
                 }).GetAwaiter().GetResult();
                 AssertEq("诸位齐心！\n此战必胜！", first.After.Root, "generated root");
                 session.Accept(first);
                 session.PrepareAsync(IntPtr.Zero, first.After.Text, false, CancellationToken.None, (sys, prompt) =>
                 {
-                    AssertTrue(sys == Expansion.SystemPrompt && !prompt.Contains("鼓舞队友") && prompt.Contains(first.After.Text), "compose expired");
+                    AssertTrue(sys == Expansion.SystemPrompt && prompt.Contains("鼓舞队友") && prompt.Contains(first.After.Text), "compose intent");
                     return Task.FromResult("诸位同心协力，并肩而战，纵有千难万险，又何足惧哉！此战必胜！");
                 }).GetAwaiter().GetResult();
+            });
+
+            test("Gear reply, targeted edit, retained intent, size expiry, isolation, undo, article", delegate
+            {
+                var session = new Expansion();
+                var ct = CancellationToken.None;
+                var owner = new IntPtr(42);
+                string gear = "#同学说“做了一个直观显示齿轮的软件，有需要的同学可自取（顺便排排错，本人的机设实在学的一塌糊涂）”并且发出来了；委婉地捧杀他，五十字以内#";
+                var first = session.PrepareAsync(owner, gear, false, ct, (sys, prompt) =>
+                {
+                    AssertTrue(sys.Contains("引语") && sys.Contains("捧杀") && prompt.Contains("五十字以内"), "intent");
+                    return Task.FromResult("足下把可为人师，误写成了一塌糊涂。");
+                }).GetAwaiter().GetResult();
+                session.Accept(first);
+                var edit = session.PrepareAsync(owner, first.After.Text + "#更含蓄，30字以内#", false, ct, (sys, prompt) =>
+                {
+                    AssertTrue(sys.Contains("定向修改") && prompt.Contains("齿轮") && !prompt.Contains("五十字"), "revision");
+                    AssertTrue(prompt.Contains("更含蓄，30字以内") && prompt.Contains(first.After.Text) && !prompt.Contains("<待扩写正文>"), "no expansion");
+                    return Task.FromResult("<写作意图>不应回显</写作意图>才读自谦之语，便知错在何处。");
+                }).GetAwaiter().GetResult();
+                AssertTrue(edit.Before == first.After && edit.After.Round == 2 && !edit.After.Text.Contains("回显"), "continuity");
+                session.Accept(edit);
+                session.PrepareAsync(owner, edit.After.Text, false, ct, (sys, prompt) =>
+                {
+                    AssertTrue(prompt.Contains("齿轮") && prompt.Contains("捧杀") && prompt.Contains("更含蓄") &&
+                        !prompt.Contains("30字") && !prompt.Contains("五十字"), "expansion context");
+                    return Task.FromResult("软件尚未打开，在下已寻得一错：足下将可为人师，误写作一塌糊涂。");
+                }).GetAwaiter().GetResult();
+                session.PrepareAsync(IntPtr.Zero, edit.After.Text + "#写成信#", false, ct, (sys, prompt) =>
+                {
+                    AssertTrue(!prompt.Contains("<写作意图>"), "different editor");
+                    return Task.FromResult("见字如晤。");
+                }).GetAwaiter().GetResult();
+                var reverted = session.PrepareAsync(owner, edit.After.Text, true, ct, null).Result;
+                AssertTrue(reverted.After == first.After && !reverted.After.Intent.Contains("更含蓄"), "undo intent");
+                session.Accept(reverted);
+                var essay = session.PrepareAsync(owner, "#写一篇八百字的檄文，声讨拖延#", false, ct, (sys, prompt) =>
+                {
+                    AssertTrue(sys.Contains("文体") && sys.Contains("完整成篇") && prompt.Contains("八百字"), "article");
+                    return Task.FromResult("诸君听之。\n\n今日事，今日毕！");
+                }).GetAwaiter().GetResult();
+                AssertTrue(essay.After.Text.Contains("\n\n") && !essay.After.Intent.Contains("八百字") && essay.After.Intent.Contains("檄文"), "paragraphs");
             });
 
             test("Instructions apply to every chunk; empty and unpaired markers are literal", delegate
@@ -336,6 +379,7 @@ namespace SanguoPlugin
                 session.PrepareAsync(IntPtr.Zero, longText, false, CancellationToken.None, (sys, prompt) =>
                 {
                     calls++;
+                    AssertTrue(prompt.Contains(calls == 1 ? "<下文预告>" : "<前文衔接>"), "adjacent context");
                     AssertTrue(prompt.StartsWith("<本次要求>\n悲壮\n</本次要求>") && !prompt.Contains("#悲壮#"), "chunk rule");
                     return Task.FromResult("壮哉！");
                 }).GetAwaiter().GetResult();

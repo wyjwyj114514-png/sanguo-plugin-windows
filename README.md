@@ -4,29 +4,33 @@
 
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.x%20Built--in-512BD4)
-![Release](https://img.shields.io/badge/Release-v1.8-91271B)
+![Release](https://img.shields.io/badge/Release-v1.9-91271B)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
-## 用 `#要求#` 指定这一次怎么写
+## 用 `#要求#` 创作、改稿和扩写
 
-- `快来帮我#语气急切#`：只改写「快来帮我」。要求可放在句首、句中或句尾，也可连写，如 `#委婉些##十字以内#`。
-- `#写一句鼓舞队友的话#`：直接创作台词。两种用法都保持 94 版《三国演义》正剧风格。
-- 用同一行内成对的半角 `#` 标记要求。空标记和落单的 `#` 按正文处理。长文分段时每段都使用本次要求；再次点击扩写时不再附带要求。回退到原稿时保留标记。
+| 想做什么 | 输入或操作 |
+| --- | --- |
+| 情境回复 | `#同学分享自己写的齿轮软件，求排错又自谦机设学得一塌糊涂。替我在群里委婉地捧杀他，五十字以内#` |
+| 直接成文 | `#写一篇八百字的檄文，声讨拖延，首尾呼应#`。也可以只交代对象和目的，让模型选择文体。 |
+| 定向修改 | 在现稿末尾加 `#更含蓄些，最后一句再反转#`，再点「三国」。保留现稿，按新要求改，不默认加长。 |
+| 连续扩写 | 保持生成的正文不变，再点「三国」。延续原意、关系与最新修改，上一轮临时字数限制不再作为目标。 |
+| 普通改写 | 输入白话直接点「三国」，仍走原有改写流程。 |
+
+同一行内用成对的半角 `#` 标记要求，可放在句首、句中或句尾，也可连写如 `#委婉些##十字以内#`。空标记和落单的 `#` 按正文处理。以 94 版《三国演义》为底色，文白与气势随场合而变。只改不发。
 
 ## 连点「三国」写成文章
 
-输入白话，点一次「三国」，等文字替换完成后再点。同一份稿件每次以约 `1.5～2.2` 倍弹性扩写，从高文采、强张力的 94 老三国正剧台词逐步升华为对偶排比工整、起承转合分明的古风雄文。只改不发。首轮原文 `≤ 1200` 字先走改写而非直接扩写；超过 `1200` 字时智能分段改写。
-
-- 仅在运行期间记住最近一份稿件（兼容微信/QQ 换行折叠）。改写的文字与上版不一致或换到另一应用时，按新稿处理。若只处理部分文字，每次需重新选中对应部分。
-- 不设整篇固定字数上限。长文优先按段落→句号→逗号切分，带上初稿、前后文线索与按轮次匹配的 `<94版原剧长篇陈词参考>`，全部完成后一次回填。每一轮必须换新开场句并重组句式，避免照抄上轮开头；每段在拼接前检查句尾、异常字符和提示词残留。检测到异常或篇幅偏离较大时，只重试该段一次；仍失败或取消时保留原稿和回退记录。
+- 仅在运行期间记住最近一份稿件。追加要求时，去掉标记后的正文须与上次生成稿一致；更换输入目标或另改正文会按新稿处理。回退一版时同步恢复写作意图。若只处理选区，每次需重新选中相应文字。
+- 单独输入要求可直接成文。带正文时首轮超过 1200 字分段处理；长文改稿与扩写均衔接前后文，仅末段收束。连续扩写每轮以约 1.5～2.2 倍为目标，检查段尾与提示词残留，异常时重试该段一次；仍失败或取消时保留原稿和回退记录。
 - 截取初稿和相邻段落时保留完整的 UTF-16 字符，避免在切分处截断表情和生僻字。
 - 每段单独调用已配置的模型，长文耗时和请求数会增加。实际篇幅仍受模型、输入框及系统传输能力影响。
 
 Windows：点浮钮或按 Alt + Q，拟稿时再点为取消。右键浮钮选「回退上一版」，或按住 Shift 点浮钮再松开。
 
-## 改写效果一览（与 Android v3.1 使用相同提示词）
+## 改写效果一览（与 Android v3.2 使用相同提示词）
 
-`SanguoRewriter.cs`、`Expansion.cs` 与 `CorpusBank.cs` 同安卓版 [sanguo-plugin-android](https://github.com/wyjwyj114514-png/sanguo-plugin-android) `v3.1` 同步系统提示词、84 集 94 原剧动态语感库（Style-RAG）、十二时辰/时长换算规则与输出清洗逻辑（系统提示词逐字校验，清洗逻辑使用相同用例测试）：
+`SanguoRewriter.cs`、`Expansion.cs` 与 `CorpusBank.cs` 同安卓版 [sanguo-plugin-android](https://github.com/wyjwyj114514-png/sanguo-plugin-android) `v3.2` 同步系统提示词、84 集 94 原剧动态语感库（Style-RAG）、十二时辰/时长换算规则与输出清洗逻辑（系统提示词逐字校验，清洗逻辑使用相同用例测试）：
 
 | 日常白话 | 改写后（v1.6 · 高文采强张力 94 老三国正剧风） |
 | :--- | :--- |
@@ -59,7 +63,7 @@ Windows：点浮钮或按 Alt + Q，拟稿时再点为取消。右键浮钮选�
 flowchart LR
     A["用搜狗 / 微软拼音打完白话"] --> B["点击贴边「三国」悬浮钮<br/>或按下全局热键 Alt + Q"]
     B --> C["快照原剪贴板<br/>优先取选区 / 否则全选读取并立即还原剪贴板"]
-    C --> D["调用 OpenAI 兼容接口<br/>（逐字同步 Android v3.1 提示词与语感库）"]
+    C --> D["调用 OpenAI 兼容接口<br/>（逐字同步 Android v3.2 提示词与语感库）"]
     D --> E{"目标窗口未切换?"}
     E -- "是" --> F["再快照 → 写入台词 → Ctrl+V 粘贴<br/>不按回车 → 还原原剪贴板"]
     E -- "否" --> G["台词写入剪贴板并弹出不抢焦点提示"]
@@ -67,7 +71,7 @@ flowchart LR
 
 ## 快速上手
 
-1. 前往 [Releases](https://github.com/wyjwyj114514-png/sanguo-plugin-windows/releases) 下载 `sanguo-plugin-windows-v1.8.exe`（Windows 10/11，零依赖直接双击运行）。
+1. 前往 [Releases](https://github.com/wyjwyj114514-png/sanguo-plugin-windows/releases) 下载 `sanguo-plugin-windows-v1.9.exe`（Windows 10/11，零依赖直接双击运行）。
 2. 首次启动会自动弹出配置窗口，填入 API 接口地址、你的 API Key 和模型名（默认 `https://api.deepseek.com/chat/completions` 与 `deepseek-flash`），点击 **保存配置并生效**。
 3. 切到微信、QQ、浏览器、记事本等任意输入框打完白话：
    - **方式 A**：直接点击输入框上沿自动浮现的朱漆金边 **三國** 悬浮钮（可左右拖动调整水平位置，右键可回退上一版或隐藏）；
@@ -89,7 +93,7 @@ flowchart LR
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-产物输出在 `output\SanguoPlugin.exe` 与 `output\sanguo-plugin-windows-v1.8.exe`。运行内置自动化自检（含 Android v3.1 `SanguoRewriter.kt` 与 `Expansion.kt` 提示词逐字校验、`CorpusBank` 检索、配置读写、输出清洗、本地 HTTP 回路端到端请求与错误解析、`INPUT` 结构体 ABI、硬件扫描码、QQNT/微信 4.x/KOOK 轨道与游戏全屏检测、悬浮钮缓存渲染、快写条生命周期与水平滑轨测试）：
+产物输出在 `output\SanguoPlugin.exe` 与 `output\sanguo-plugin-windows-v1.9.exe`。运行内置自动化自检（含 Android v3.2 `SanguoRewriter.kt` 与 `Expansion.kt` 提示词逐字校验、`CorpusBank` 检索、配置读写、输出清洗、本地 HTTP 回路端到端请求与错误解析、`INPUT` 结构体 ABI、硬件扫描码、QQNT/微信 4.x/KOOK 轨道与游戏全屏检测、悬浮钮缓存渲染、快写条生命周期与水平滑轨测试）：
 
 ```powershell
 .\output\SanguoPlugin.exe --self-test --android-rewriter "..\sanguo-plugin-android\project\app\src\main\java\com\sanguo\plugin\SanguoRewriter.kt"
@@ -109,7 +113,7 @@ sanguo-plugin-windows/
     ├── AppConfig.cs           # 配置持久化、Endpoint 迁移、开机自启与热键格式化
     ├── CorpusBank.cs          # 94 版 84 集原剧高文采强张力语感库（Style-RAG）
     ├── Expansion.cs           # 弹性 1.5~2.2 倍渐进扩写、智能分段与单步回退
-    ├── SanguoRewriter.cs      # 与 Android v3.1 逐字一致的提示词、清洗与 HTTP 请求
+    ├── SanguoRewriter.cs      # 与 Android v3.2 逐字一致的提示词、清洗与 HTTP 请求
     ├── EditorTracker.cs       # WinEvent 事件驱动跟踪、UIA 缓存、KOOK/游戏静默与避让
     ├── FloatingButtonForm.cs  # 不抢焦点的古风朱漆金边「三國」悬浮钮（水平滑轨 + 位图缓存）
     ├── QuickComposeForm.cs    # 游戏安全独立古风快写条（只写剪贴板，绝不发送按键）

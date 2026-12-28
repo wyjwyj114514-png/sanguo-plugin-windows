@@ -126,7 +126,7 @@ namespace SanguoPlugin
             main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
             // 1. Quick test group
-            GroupBox grpTest = CreateSection("快捷测试区 · #要求# 仅本次生效，只写要求可直接创作");
+            GroupBox grpTest = CreateSection("快捷测试区 · #要求# 直接创作，文末追加可改稿");
             TableLayoutPanel testGrid = new TableLayoutPanel();
             testGrid.Dock = DockStyle.Fill;
             testGrid.AutoSize = true;
