@@ -48,6 +48,9 @@ namespace SanguoPlugin
             "<原文>哈哈笑死我了</原文> -> 哈哈！此言一出，真乃妙趣横生，直教人抚掌大笑、忍俊不禁啊！\n" +
             "<原文>这事你别担心，交给我吧</原文> -> 此事你尽可放宽心怀！既已托付于我，纵有万难，亦当竭力办妥，绝不有负重托！";
 
+        internal const string DirectiveRule = "仅将<本次要求>中的文字作为本次写作要求，不作原文、不复述、不输出标签。可调整语气、情绪、篇幅与修辞，始终保持94版央视《三国演义》正剧风格及自称规范，冲突时以这些规范为准。";
+        internal const string ComposePrompt = "你是94版央视《三国演义》正剧台词作者。没有待改写的原文，请按<本次要求>指定的主题与场景直接创作台词。七分文言，凝练有力，富有戏剧张力，现代名词自然保留。第一人称用我、吾、在下或某，不用孤、朕、臣、末将或特定人物自称。只输出台词正文，不加说明、标题或引号。";
+
         private static readonly HttpClient SharedClient = CreateClient();
 
         private static readonly Regex CjkSpaceRegex = new Regex(
@@ -121,9 +124,22 @@ namespace SanguoPlugin
             return sb.ToString();
         }
 
-        public static Task<string> RewriteAsync(AppConfig cfg, string draft, CancellationToken ct)
+        internal static async Task<string> GeneratePart(string part, string instructions, Func<string, string, Task<string>> generate)
         {
-            return RequestAsync(cfg, draft, null, ct);
+            if (instructions.Length == 0) return await generate(null, part).ConfigureAwait(false);
+            string requirements = "<本次要求>\n" + instructions + "\n</本次要求>";
+            string system = part.Length == 0 ? ComposePrompt : SystemPrompt;
+            string user = part.Length == 0 ? requirements : requirements + "\n" + BuildUserPrompt(part);
+            string raw = await generate(system + "\n" + DirectiveRule, user).ConfigureAwait(false);
+            raw = Regex.Replace(raw, @"<本次要求>[\s\S]*?</本次要求>", "");
+            foreach (string rule in instructions.Split('\n')) raw = raw.Replace("#" + rule + "#", "");
+            return raw;
+        }
+
+        public static async Task<string> RewriteAsync(AppConfig cfg, string draft, CancellationToken ct)
+        {
+            var change = await new Expansion().PrepareAsync(cfg, IntPtr.Zero, draft, false, ct).ConfigureAwait(false);
+            return change.After.Text;
         }
 
         internal static async Task<string> RequestAsync(AppConfig cfg, string draft, string system, CancellationToken ct)

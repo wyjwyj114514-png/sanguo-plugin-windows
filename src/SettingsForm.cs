@@ -126,7 +126,7 @@ namespace SanguoPlugin
             main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
             // 1. Quick test group
-            GroupBox grpTest = CreateSection("快捷测试区（可在此框直接试按悬浮钮或热键）");
+            GroupBox grpTest = CreateSection("快捷测试区 · #要求# 仅本次生效，只写要求可直接创作");
             TableLayoutPanel testGrid = new TableLayoutPanel();
             testGrid.Dock = DockStyle.Fill;
             testGrid.AutoSize = true;
@@ -140,7 +140,7 @@ namespace SanguoPlugin
             _txtDraft.Dock = DockStyle.Top;
             _txtDraft.MaxLength = 0;
             _txtDraft.TextChanged += delegate { _previewSource = null; };
-            _txtDraft.Text = "哥们，晚上7点一起吃火锅吗";
+            _txtDraft.Text = "哥们，晚上7点一起吃火锅吗#热情一点#";
             testGrid.Controls.Add(_txtDraft);
 
             FlowLayoutPanel btnRow = new FlowLayoutPanel();

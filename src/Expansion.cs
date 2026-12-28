@@ -103,11 +103,24 @@ namespace SanguoPlugin
                 return new Change { Before = prior.After, After = prior.Before, Undo = true };
             }
 
-            Draft before = prior == null ? new Draft { Text = text, Root = text, Owner = owner } : prior.After;
+            // Keep the exact input for undo, but never pass directives to later rounds.
+            Draft before = prior == null ? new Draft { Text = text, Owner = owner } : prior.After;
+            string root = before.Root;
             string result;
             if (before.Round == 0)
             {
-                result = await RewriteRoundOneAsync(text, generate, ct).ConfigureAwait(false);
+                var rules = new List<string>();
+                string body = Regex.Replace(text, @"#([^#\n]*)#", match =>
+                {
+                    string rule = match.Groups[1].Value.Trim();
+                    if (rule.Length == 0) return match.Value;
+                    rules.Add(rule);
+                    return string.Empty;
+                }).Trim();
+                string instructions = string.Join("\n", rules);
+                result = await RewriteRoundOneAsync(body, instructions, generate, ct).ConfigureAwait(false);
+                root = body.Length == 0 ? Normalize(result) : body;
+                if (prior == null) before.Root = root;
             }
             else
             {
@@ -115,26 +128,20 @@ namespace SanguoPlugin
             }
 
             ct.ThrowIfCancellationRequested();
-            Draft after = new Draft { Root = before.Root, Text = Normalize(result), Owner = owner, Round = before.Round + 1 };
+            Draft after = new Draft { Root = root, Text = Normalize(result), Owner = owner, Round = before.Round + 1 };
             return new Change { Before = before, After = after };
         }
 
-        private static async Task<string> RewriteRoundOneAsync(string text, Func<string, string, Task<string>> generate, CancellationToken ct)
+        private static async Task<string> RewriteRoundOneAsync(string text, string instructions, Func<string, string, Task<string>> generate, CancellationToken ct)
         {
-            if (text.Length <= 1200)
-            {
-                string raw = await generate(null, text).ConfigureAwait(false);
-                return SanguoRewriter.CleanOutput(raw, text.Contains("\n"));
-            }
-
-            List<string> chunks = SplitChunks(text, 900);
+            List<string> chunks = text.Length <= 1200 ? new List<string> { text } : SplitChunks(text, 900);
             StringBuilder output = new StringBuilder();
             for (int i = 0; i < chunks.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
                 string part = chunks[i];
-                string raw = await generate(null, part).ConfigureAwait(false);
-                string cleaned = SanguoRewriter.CleanOutput(raw, part.Contains("\n"));
+                string raw = await SanguoRewriter.GeneratePart(part, instructions, generate).ConfigureAwait(false);
+                string cleaned = SanguoRewriter.CleanOutput(raw, part.Length == 0 || part.Contains("\n"));
                 if (output.Length > 0) output.Append("\n\n");
                 output.Append(cleaned);
             }

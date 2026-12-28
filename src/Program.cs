@@ -276,6 +276,8 @@ namespace SanguoPlugin
 
                     string kt = File.ReadAllText(androidRewriterPath, Encoding.UTF8);
                     string expectedSys = extractKtTriple(kt, "SYSTEM_PROMPT");
+                    AssertEq(extractKtTriple(kt, "DIRECTIVE_RULE"), SanguoRewriter.DirectiveRule, "directive rule parity");
+                    AssertEq(extractKtTriple(kt, "COMPOSE_PROMPT"), SanguoRewriter.ComposePrompt, "composition prompt parity");
                     AssertEq(expectedSys, SanguoRewriter.SystemPrompt, "SYSTEM_PROMPT differs from Android v2.9.1");
 
                     string expansionPath = Path.Combine(Path.GetDirectoryName(androidRewriterPath), "Expansion.kt");
@@ -284,6 +286,69 @@ namespace SanguoPlugin
                     AssertEq(expectedExp, Expansion.SystemPrompt, "Expansion.SYSTEM differs from Android v2.9.1");
                 });
             }
+
+            test("One-shot instructions: separate body, preserve original on undo, expire on expansion", delegate
+            {
+                var session = new Expansion();
+                var ct = CancellationToken.None;
+                var owner = new IntPtr(42);
+                string input = "# 委婉些 #快#十字以内#来";
+                var first = session.PrepareAsync(owner, input, false, ct, (sys, prompt) =>
+                {
+                    AssertTrue(sys == SanguoRewriter.SystemPrompt + "\n" + SanguoRewriter.DirectiveRule, "style");
+                    AssertEq("<本次要求>\n委婉些\n十字以内\n</本次要求>\n" + SanguoRewriter.BuildUserPrompt("快来"), prompt, "body only");
+                    return Task.FromResult("<本次要求>委婉些</本次要求>\n望君速来！#十字以内#");
+                }).GetAwaiter().GetResult();
+                AssertEq("望君速来！", first.After.Text, "echo removed");
+                AssertEq("快来", first.After.Root, "clean root");
+                session.Accept(first);
+                AssertEq(input, session.PrepareAsync(owner, first.After.Text, true, ct, null).Result.After.Text, "undo");
+                session.PrepareAsync(owner, first.After.Text, false, ct, (sys, prompt) =>
+                {
+                    AssertTrue(sys == Expansion.SystemPrompt && !prompt.Contains("委婉些") && !prompt.Contains("十字以内"), "expired");
+                    return Task.FromResult("事已至此，实乃刻不容缓，望君速来相助，莫误大事！");
+                }).GetAwaiter().GetResult();
+            });
+
+            test("Pure instructions compose, then use generated text as root", delegate
+            {
+                var session = new Expansion();
+                var first = session.PrepareAsync(IntPtr.Zero, "#鼓舞队友##简短#", false, CancellationToken.None, (sys, prompt) =>
+                {
+                    AssertTrue(sys == SanguoRewriter.ComposePrompt + "\n" + SanguoRewriter.DirectiveRule && sys.Contains("94版"), "compose style");
+                    AssertEq("<本次要求>\n鼓舞队友\n简短\n</本次要求>", prompt, "no source text");
+                    return Task.FromResult("诸位齐心！\n此战必胜！");
+                }).GetAwaiter().GetResult();
+                AssertEq("诸位齐心！\n此战必胜！", first.After.Root, "generated root");
+                session.Accept(first);
+                session.PrepareAsync(IntPtr.Zero, first.After.Text, false, CancellationToken.None, (sys, prompt) =>
+                {
+                    AssertTrue(sys == Expansion.SystemPrompt && !prompt.Contains("鼓舞队友") && prompt.Contains(first.After.Text), "compose expired");
+                    return Task.FromResult("诸位同心协力，并肩而战，纵有千难万险，又何足惧哉！此战必胜！");
+                }).GetAwaiter().GetResult();
+            });
+
+            test("Instructions apply to every chunk; empty and unpaired markers are literal", delegate
+            {
+                var session = new Expansion();
+                int calls = 0;
+                var longText = new string('甲', 899) + "#悲壮#" + new string('乙', 302);
+                session.PrepareAsync(IntPtr.Zero, longText, false, CancellationToken.None, (sys, prompt) =>
+                {
+                    calls++;
+                    AssertTrue(prompt.StartsWith("<本次要求>\n悲壮\n</本次要求>") && !prompt.Contains("#悲壮#"), "chunk rule");
+                    return Task.FromResult("壮哉！");
+                }).GetAwaiter().GetResult();
+                AssertEq(2, calls, "chunks");
+                foreach (string input in new[] { "C#", "##", "甲#  #乙", "【不要改】[普通]", "#甲\n乙#" })
+                {
+                    session.PrepareAsync(IntPtr.Zero, input, false, CancellationToken.None, (sys, prompt) =>
+                    {
+                        AssertTrue(sys == null && prompt == input, "ordinary text");
+                        return Task.FromResult("善！");
+                    }).GetAwaiter().GetResult();
+                }
+            });
 
             test("Expansion: round-1 long input, 8 rounds, continuity, undo and new input", delegate
             {

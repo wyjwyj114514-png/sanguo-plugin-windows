@@ -168,7 +168,7 @@ namespace SanguoPlugin
             };
 
             _lblStatus = new Label();
-            _lblStatus.Text = "输入白话后回车改写并自动复制";
+            _lblStatus.Text = "可加 #要求# · 回车生成并复制";
             _lblStatus.ForeColor = InkMuted;
             _lblStatus.Font = new Font("Microsoft YaHei UI", 8.2F, FontStyle.Regular);
             _lblStatus.AutoSize = true;
