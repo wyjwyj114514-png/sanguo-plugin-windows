@@ -10,6 +10,15 @@ using System.Web.Script.Serialization;
 
 namespace SanguoPlugin
 {
+    internal sealed class ProbeResult
+    {
+        public bool Ok { get; set; }
+        public long LatencyMs { get; set; }
+        public string Model { get; set; }
+        public string ReplyPreview { get; set; }
+        public string Message { get; set; }
+    }
+
     internal static class SanguoRewriter
     {
         internal const string SystemPrompt =
@@ -175,6 +184,180 @@ namespace SanguoPlugin
             string wrapped = system == null ? BuildUserPrompt(cleanInput) : cleanInput;
             string raw = await CallLlmApiAsync(url, apiKey, model, system ?? SystemPrompt, wrapped, ct).ConfigureAwait(false);
             return system == null ? CleanOutput(raw, cleanInput.Contains("\n")) : raw;
+        }
+
+        internal static async Task<ProbeResult> ProbeConnectionAsync(AppConfig cfg, CancellationToken ct)
+        {
+            if (cfg == null) throw new ArgumentNullException("cfg");
+            string url = (cfg.ApiUrl ?? string.Empty).Trim();
+            if (url.Length == 0) url = AppConfig.DefaultApiUrl;
+            string key = (cfg.ApiKey ?? string.Empty).Trim();
+            string resolvedModel = AppConfig.EffectiveModel(url, cfg.Model);
+
+            ProbeResult res = new ProbeResult();
+            res.Model = resolvedModel;
+            res.ReplyPreview = string.Empty;
+
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri)
+                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                || string.IsNullOrEmpty(uri.Host))
+            {
+                res.Ok = false;
+                res.Message = "接口地址必须以 http:// 或 https:// 开头";
+                return res;
+            }
+            if (key.Length == 0)
+            {
+                res.Ok = false;
+                res.Message = "请先填写 API Key";
+                return res;
+            }
+
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["model"] = resolvedModel;
+            if (string.Equals(uri.Host, "api.deepseek.com", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(resolvedModel, AppConfig.DefaultModel, StringComparison.Ordinal))
+            {
+                Dictionary<string, object> thinking = new Dictionary<string, object>();
+                thinking["type"] = "disabled";
+                payload["thinking"] = thinking;
+            }
+            payload["temperature"] = 0;
+            payload["max_tokens"] = 16;
+
+            Dictionary<string, object> userMsg = new Dictionary<string, object>();
+            userMsg["role"] = "user";
+            userMsg["content"] = "回复：通";
+            payload["messages"] = new object[] { userMsg };
+
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            string jsonPayload = ser.Serialize(payload);
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+
+            using (CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+                try
+                {
+                    using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, uri))
+                    {
+                        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                        req.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
+
+                        using (HttpResponseMessage resp = await SharedClient.SendAsync(req, timeoutCts.Token).ConfigureAwait(false))
+                        {
+                            string responseBody = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                            sw.Stop();
+                            res.LatencyMs = sw.ElapsedMilliseconds;
+                            int code = (int)resp.StatusCode;
+                            if (!resp.IsSuccessStatusCode)
+                            {
+                                string detail = ExtractErrorDetail(ser, responseBody);
+                                res.Ok = false;
+                                res.Message = DiagnoseProbeHttpError(code, detail);
+                                return res;
+                            }
+
+                            string preview = string.Empty;
+                            try
+                            {
+                                Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(responseBody);
+                                preview = ExtractRawChoiceContent(root);
+                            }
+                            catch
+                            {
+                            }
+                            preview = Regex.Replace(preview ?? string.Empty, @"\s+", " ").Trim();
+                            if (preview.Length > 30) preview = preview.Substring(0, 30) + "…";
+
+                            res.Ok = true;
+                            res.ReplyPreview = preview;
+                            if (preview.Length > 0)
+                            {
+                                res.Message = "连通正常（" + res.LatencyMs + " ms · 模型：" + resolvedModel + " · 返回：" + preview + "）";
+                            }
+                            else
+                            {
+                                res.Message = "连通正常（" + res.LatencyMs + " ms · 模型：" + resolvedModel + "）";
+                            }
+                            return res;
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    sw.Stop();
+                    res.LatencyMs = sw.ElapsedMilliseconds;
+                    if (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    res.Ok = false;
+                    res.Message = "连接超时（>15s），请检查网络或代理设置";
+                    return res;
+                }
+                catch (HttpRequestException ex)
+                {
+                    sw.Stop();
+                    res.LatencyMs = sw.ElapsedMilliseconds;
+                    string detail = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
+                    res.Ok = false;
+                    if (detail != null && (detail.IndexOf("SSL", StringComparison.OrdinalIgnoreCase) >= 0
+                        || detail.IndexOf("TLS", StringComparison.OrdinalIgnoreCase) >= 0
+                        || detail.IndexOf("安全通道", StringComparison.Ordinal) >= 0))
+                    {
+                        res.Message = "HTTPS/TLS 握手失败：" + detail;
+                    }
+                    else
+                    {
+                        res.Message = "网络连接或域名解析失败：" + detail;
+                    }
+                    return res;
+                }
+                catch (Exception ex)
+                {
+                    sw.Stop();
+                    res.LatencyMs = sw.ElapsedMilliseconds;
+                    res.Ok = false;
+                    res.Message = "检测失败：" + ex.Message;
+                    return res;
+                }
+            }
+        }
+
+        private static string DiagnoseProbeHttpError(int code, string detail)
+        {
+            string reason;
+            if (code == 401) reason = "API Key 无效或未授权";
+            else if (code == 402) reason = "账户余额不足";
+            else if (code == 429) reason = "账户余额不足或触发限流";
+            else if (code == 404) reason = "接口地址或模型名不存在，请检查是否包含 /chat/completions";
+            else reason = "请求失败（HTTP " + code + "）";
+
+            string suffix = string.IsNullOrEmpty(detail) ? string.Empty : "（" + detail + "）";
+            return "HTTP " + code + "：" + reason + suffix;
+        }
+
+        private static string ExtractRawChoiceContent(Dictionary<string, object> root)
+        {
+            if (root == null || !root.ContainsKey("choices")) return string.Empty;
+            object choicesRaw = root["choices"];
+            object[] choicesArr = choicesRaw as object[];
+            if (choicesArr == null)
+            {
+                System.Collections.ArrayList list = choicesRaw as System.Collections.ArrayList;
+                if (list != null && list.Count > 0)
+                {
+                    choicesArr = new object[] { list[0] };
+                }
+            }
+            if (choicesArr == null || choicesArr.Length == 0) return string.Empty;
+            Dictionary<string, object> first = choicesArr[0] as Dictionary<string, object>;
+            if (first == null || !first.ContainsKey("message")) return string.Empty;
+            Dictionary<string, object> message = first["message"] as Dictionary<string, object>;
+            if (message == null || !message.ContainsKey("content") || message["content"] == null) return string.Empty;
+            return message["content"].ToString();
         }
 
         internal static async Task<string> CallLlmApiAsync(

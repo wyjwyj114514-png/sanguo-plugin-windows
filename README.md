@@ -4,8 +4,18 @@
 
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.x%20Built--in-512BD4)
-![Release](https://img.shields.io/badge/Release-v1.9-91271B)
+![Release](https://img.shields.io/badge/Release-v1.10-91271B)
 ![License](https://img.shields.io/badge/License-MIT-blue)
+
+## 内置一键设置与长按/右键回退反悔（v1.10）
+
+设置页与悬浮钮新增一键配置、跨端同步与多步历史能力：
+
+- **长按或右键弹出「回退上一版 / 反悔（恢复改写）」菜单**：左键长按（约 450 ms）或右键悬浮钮即可弹出菜单，支持最多 20 步回退与反悔；也支持 `Shift+单击` 回退、`Ctrl+Shift+单击` 反悔。
+- **一键应用推荐设置**：一键开启输入框贴边浮钮、全局热键（若已清空则恢复 `Alt + Q`）、古风快写条（若已清空则恢复 `Alt + Shift + Q`）、全屏/游戏自动静默与开机自启并立即生效。
+- **7 家常见模型服务商一键预设**：内置 DeepSeek 官方、硅基流动、火山方舟/豆包、智谱 BigModel、通义千问、月之暗面 Kimi、OpenAI 官方，选择预设仅更新地址和模型并保留现有 API Key。
+- **双端配置一键互导（`SANGUO1:`）**：可导出不含 Key 或含 Key 的配置串，与安卓端 v3.3 互通；导入时兼容 `SANGUO1:` 配置串与 JSON（含 `config.json` 字段名），未含 Key 时保留本机现有 Key。
+- **一键连通性检测**：发起轻量请求（`max_tokens=16`），显示延迟与回复预览，并对 `401`/`402`/`429`/`404`/超时/DNS/TLS 给出中文诊断。
 
 ## 用 `#要求#` 创作、改稿和扩写
 
@@ -26,7 +36,7 @@
 - 截取初稿和相邻段落时保留完整的 UTF-16 字符，避免在切分处截断表情和生僻字。
 - 每段单独调用已配置的模型，长文耗时和请求数会增加。实际篇幅仍受模型、输入框及系统传输能力影响。
 
-Windows：点浮钮或按 Alt + Q，拟稿时再点为取消。右键浮钮选「回退上一版」，或按住 Shift 点浮钮再松开。
+Windows：点浮钮或按 Alt + Q，拟稿时再点为取消。长按或右键浮钮弹出「回退上一版 / 反悔（恢复改写）」菜单，也可用 `Shift+单击` 回退、`Ctrl+Shift+单击` 反悔。
 
 ## 改写效果一览（与 Android v3.2 使用相同提示词）
 
@@ -71,7 +81,7 @@ flowchart LR
 
 ## 快速上手
 
-1. 前往 [Releases](https://github.com/wyjwyj114514-png/sanguo-plugin-windows/releases) 下载 `sanguo-plugin-windows-v1.9.exe`（Windows 10/11，零依赖直接双击运行）。
+1. 前往 [Releases](https://github.com/wyjwyj114514-png/sanguo-plugin-windows/releases) 下载 `sanguo-plugin-windows-v1.10.exe`（Windows 10/11，零依赖直接双击运行）。
 2. 首次启动会自动弹出配置窗口，填入 API 接口地址、你的 API Key 和模型名（默认 `https://api.deepseek.com/chat/completions` 与 `deepseek-flash`），点击 **保存配置并生效**。
 3. 切到微信、QQ、浏览器、记事本等任意输入框打完白话：
    - **方式 A**：直接点击输入框上沿自动浮现的朱漆金边 **三國** 悬浮钮（可左右拖动调整水平位置，右键可回退上一版或隐藏）；
@@ -93,7 +103,7 @@ flowchart LR
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-产物输出在 `output\SanguoPlugin.exe` 与 `output\sanguo-plugin-windows-v1.9.exe`。运行内置自动化自检（含 Android v3.2 `SanguoRewriter.kt` 与 `Expansion.kt` 提示词逐字校验、`CorpusBank` 检索、配置读写、输出清洗、本地 HTTP 回路端到端请求与错误解析、`INPUT` 结构体 ABI、硬件扫描码、QQNT/微信 4.x/KOOK 轨道与游戏全屏检测、悬浮钮缓存渲染、快写条生命周期与水平滑轨测试）：
+产物输出在 `output\SanguoPlugin.exe` 与 `output\sanguo-plugin-windows-v1.10.exe`。运行内置自动化自检（含 Android v3.2/v3.3 提示词与预设逐字校验、`ConfigTransfer` 互导、`ProbeConnectionAsync` 回路测试、`CorpusBank` 检索、配置读写、输出清洗、本地 HTTP 回路端到端请求与错误解析、`INPUT` 结构体 ABI、硬件扫描码、QQNT/微信 4.x/KOOK 轨道与游戏全屏检测、悬浮钮缓存渲染、快写条生命周期与水平滑轨测试）：
 
 ```powershell
 .\output\SanguoPlugin.exe --self-test --android-rewriter "..\sanguo-plugin-android\project\app\src\main\java\com\sanguo\plugin\SanguoRewriter.kt"
@@ -111,6 +121,7 @@ sanguo-plugin-windows/
     ├── app.manifest           # asInvoker + Per-Monitor V2 DPI 清单
     ├── NativeMethods.cs       # Win32 P/Invoke（热键、DPI、SendInput、GUIThreadInfo）
     ├── AppConfig.cs           # 配置持久化、Endpoint 迁移、开机自启与热键格式化
+    ├── ConfigTransfer.cs      # 7 家服务商预设与 SANGUO1:/JSON 双端配置互导
     ├── CorpusBank.cs          # 94 版 84 集原剧高文采强张力语感库（Style-RAG）
     ├── Expansion.cs           # 弹性 1.5~2.2 倍渐进扩写、智能分段与单步回退
     ├── SanguoRewriter.cs      # 与 Android v3.2 逐字一致的提示词、清洗与 HTTP 请求

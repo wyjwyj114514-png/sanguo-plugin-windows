@@ -32,11 +32,89 @@ namespace SanguoPlugin
         {
             public Draft Before, After;
             public bool Undo;
+            public bool Redo;
         }
 
-        private volatile Change last;
+        private const int MaxHistory = 20;
+        private readonly object _sync = new object();
+        private readonly List<Draft> _history = new List<Draft>();
+        private int _cursor = -1;
 
-        public void Accept(Change change) { last = change; }
+        public void Accept(Change change)
+        {
+            if (change == null) return;
+            lock (_sync)
+            {
+                if (change.Undo)
+                {
+                    if (_cursor > 0 && _cursor < _history.Count && _history[_cursor - 1] == change.After)
+                    {
+                        _cursor--;
+                    }
+                    else
+                    {
+                        _history.Clear();
+                        _history.Add(change.After);
+                        _history.Add(change.Before);
+                        _cursor = 0;
+                    }
+                }
+                else if (change.Redo)
+                {
+                    if (_cursor >= 0 && _cursor + 1 < _history.Count && _history[_cursor + 1] == change.After)
+                    {
+                        _cursor++;
+                    }
+                    else
+                    {
+                        _history.Clear();
+                        _history.Add(change.Before);
+                        _history.Add(change.After);
+                        _cursor = 1;
+                    }
+                }
+                else
+                {
+                    if (_cursor >= 0 && _cursor < _history.Count && _history[_cursor] == change.Before)
+                    {
+                        while (_history.Count > _cursor + 1)
+                        {
+                            _history.RemoveAt(_history.Count - 1);
+                        }
+                        _history.Add(change.After);
+                        _cursor = _history.Count - 1;
+                        if (_history.Count > MaxHistory)
+                        {
+                            _history.RemoveAt(0);
+                            _cursor--;
+                        }
+                    }
+                    else
+                    {
+                        _history.Clear();
+                        _history.Add(change.Before);
+                        _history.Add(change.After);
+                        _cursor = 1;
+                    }
+                }
+            }
+        }
+
+        public bool CanUndo(IntPtr owner)
+        {
+            lock (_sync)
+            {
+                return _cursor > 0 && _cursor < _history.Count && _history[_cursor].Owner == owner;
+            }
+        }
+
+        public bool CanRedo(IntPtr owner)
+        {
+            lock (_sync)
+            {
+                return _cursor >= 0 && _cursor + 1 < _history.Count && _history[_cursor].Owner == owner;
+            }
+        }
 
         public static string Normalize(string text)
         {
@@ -76,24 +154,51 @@ namespace SanguoPlugin
 
         public Task<Change> PrepareAsync(AppConfig config, IntPtr owner, string input, bool undo, CancellationToken ct)
         {
-            return PrepareAsync(owner, input, undo, ct, (system, prompt) =>
+            return PrepareAsync(config, owner, input, undo, false, ct);
+        }
+
+        public Task<Change> PrepareAsync(AppConfig config, IntPtr owner, string input, bool undo, bool redo, CancellationToken ct)
+        {
+            return PrepareAsync(owner, input, undo, redo, ct, (system, prompt) =>
                 SanguoRewriter.RequestAsync(config, prompt, system, ct));
         }
 
-        internal async Task<Change> PrepareAsync(IntPtr owner, string input, bool undo, CancellationToken ct,
+        internal Task<Change> PrepareAsync(IntPtr owner, string input, bool undo, CancellationToken ct,
+            Func<string, string, Task<string>> generate)
+        {
+            return PrepareAsync(owner, input, undo, false, ct, generate);
+        }
+
+        internal async Task<Change> PrepareAsync(IntPtr owner, string input, bool undo, bool redo, CancellationToken ct,
             Func<string, string, Task<string>> generate)
         {
             ct.ThrowIfCancellationRequested();
             string text = Normalize(input);
             if (text.Length == 0) throw new InvalidOperationException("原文为空");
 
-            Change snapshot = last;
-            Draft current = snapshot != null && snapshot.After.Owner == owner ? snapshot.After : null;
+            Draft currentDraft = null;
+            Draft prevDraft = null;
+            Draft nextDraft = null;
+            lock (_sync)
+            {
+                if (_cursor >= 0 && _cursor < _history.Count)
+                {
+                    currentDraft = _history[_cursor];
+                    if (_cursor > 0) prevDraft = _history[_cursor - 1];
+                    if (_cursor + 1 < _history.Count) nextDraft = _history[_cursor + 1];
+                }
+            }
+            Draft current = currentDraft != null && currentDraft.Owner == owner ? currentDraft : null;
             bool exact = current != null && CanonicalKey(current.Text) == CanonicalKey(text);
             if (undo)
             {
-                if (!exact || snapshot.Undo) throw new InvalidOperationException("没有可回退的上一版");
-                return new Change { Before = current, After = snapshot.Before, Undo = true };
+                if (!exact || prevDraft == null) throw new InvalidOperationException("没有可回退的上一版");
+                return new Change { Before = current, After = prevDraft, Undo = true, Redo = false };
+            }
+            if (redo)
+            {
+                if (!exact || nextDraft == null) throw new InvalidOperationException("没有可反悔的版本");
+                return new Change { Before = current, After = nextDraft, Undo = false, Redo = true };
             }
 
             // Exact matches take precedence: generated prose can itself contain # signs.

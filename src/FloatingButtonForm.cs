@@ -32,7 +32,7 @@ namespace SanguoPlugin
 
         private const string IdleLabel = "三國";
         private const string BusyLabel = "拟稿";
-        private const string IdleTip = "单击：改写为三国台词\nShift+单击：回退上一版\n左右拖动：调整水平位置　右键：更多";
+        private const string IdleTip = "单击：改写为三国台词\n长按或右键：弹出回退/反悔菜单\nShift+单击：回退　Ctrl+Shift+单击：反悔\n左右拖动：调整水平位置";
         private const string BusyTip = "正在拟稿，单击可取消";
 
         private static FontFamily s_titleFamily;
@@ -50,6 +50,8 @@ namespace SanguoPlugin
         private int _railY;
         private readonly ContextMenuStrip _menu;
         private readonly Timer _anim;
+        private readonly Timer _longPressTimer;
+        private bool _longPressOpened;
         private readonly ToolTip _tip;
         private int _animTick;
 
@@ -69,6 +71,7 @@ namespace SanguoPlugin
         public event EventHandler RewriteOrCancelRequested;
         public event EventHandler OpenSettingsRequested;
         public event EventHandler UndoRequested;
+        public event EventHandler RedoRequested;
         public event EventHandler HideFloatingRequested;
         public event EventHandler ExitRequested;
         public event Action<double> HorizontalPositionDragged;
@@ -106,6 +109,23 @@ namespace SanguoPlugin
                 Render();
             };
 
+            _longPressTimer = new Timer();
+            _longPressTimer.Interval = 450;
+            _longPressTimer.Tick += delegate
+            {
+                _longPressTimer.Stop();
+                if (_dragging && !_dragMoved && !_busy && !IsDisposed)
+                {
+                    _dragging = false;
+                    _pressed = false;
+                    Capture = false;
+                    _longPressOpened = true;
+                    Cursor = Cursors.Hand;
+                    Render();
+                    _menu.Show(this, new Point(0, Height));
+                }
+            };
+
             _tip = new ToolTip();
             _tip.InitialDelay = 900;
             _tip.ReshowDelay = 400;
@@ -124,15 +144,20 @@ namespace SanguoPlugin
             header.ForeColor = Lacquer;
             header.Margin = new Padding(6, 2, 6, 4);
 
-            ToolStripMenuItem openItem = NewItem("打开配置与测试", null, delegate
-            {
-                EventHandler hdl = OpenSettingsRequested;
-                if (hdl != null) hdl(this, EventArgs.Empty);
-            });
             ToolStripMenuItem undoItem = NewItem("回退上一版", "Shift+单击", delegate
             {
                 EventHandler undo = UndoRequested;
                 if (undo != null) undo(this, EventArgs.Empty);
+            });
+            ToolStripMenuItem redoItem = NewItem("反悔（恢复改写）", "Ctrl+Shift+单击", delegate
+            {
+                EventHandler redo = RedoRequested;
+                if (redo != null) redo(this, EventArgs.Empty);
+            });
+            ToolStripMenuItem openItem = NewItem("打开配置与测试", null, delegate
+            {
+                EventHandler hdl = OpenSettingsRequested;
+                if (hdl != null) hdl(this, EventArgs.Empty);
             });
             ToolStripMenuItem hideItem = NewItem("隐藏悬浮钮", null, delegate
             {
@@ -147,8 +172,10 @@ namespace SanguoPlugin
 
             _menu.Items.Add(header);
             _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add(openItem);
             _menu.Items.Add(undoItem);
+            _menu.Items.Add(redoItem);
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(openItem);
             _menu.Items.Add(hideItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(exitItem);
@@ -225,6 +252,7 @@ namespace SanguoPlugin
             if (disposing)
             {
                 try { _anim.Stop(); _anim.Dispose(); } catch { }
+                try { _longPressTimer.Stop(); _longPressTimer.Dispose(); } catch { }
                 try { _tip.Dispose(); } catch { }
                 try { _menu.Dispose(); } catch { }
                 DisposeCaches();
@@ -362,10 +390,12 @@ namespace SanguoPlugin
             {
                 _dragging = true;
                 _dragMoved = false;
+                _longPressOpened = false;
                 _pressed = true;
                 _dragStartScreen = Cursor.Position;
                 _dragStartForm = Location;
                 Capture = true;
+                if (!_busy) _longPressTimer.Start();
                 Render();
             }
             else if (e.Button == MouseButtons.Right)
@@ -385,6 +415,7 @@ namespace SanguoPlugin
                 if (!_dragMoved && (Math.Abs(dx) >= 5 || Math.Abs(dy) >= 5))
                 {
                     _dragMoved = true;
+                    _longPressTimer.Stop();
                     _pressed = false;
                     Cursor = Cursors.SizeWE;
                     Render();
@@ -407,6 +438,15 @@ namespace SanguoPlugin
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left)
+            {
+                _longPressTimer.Stop();
+                if (_longPressOpened)
+                {
+                    _longPressOpened = false;
+                    return;
+                }
+            }
             if (e.Button == MouseButtons.Left && _dragging)
             {
                 _dragging = false;
@@ -428,7 +468,19 @@ namespace SanguoPlugin
                 }
                 else
                 {
-                    EventHandler clickHdl = (ModifierKeys & Keys.Shift) != 0 ? UndoRequested : RewriteOrCancelRequested;
+                    EventHandler clickHdl;
+                    if ((ModifierKeys & Keys.Shift) != 0 && (ModifierKeys & Keys.Control) != 0)
+                    {
+                        clickHdl = RedoRequested;
+                    }
+                    else if ((ModifierKeys & Keys.Shift) != 0)
+                    {
+                        clickHdl = UndoRequested;
+                    }
+                    else
+                    {
+                        clickHdl = RewriteOrCancelRequested;
+                    }
                     if (clickHdl != null) clickHdl(this, EventArgs.Empty);
                 }
             }

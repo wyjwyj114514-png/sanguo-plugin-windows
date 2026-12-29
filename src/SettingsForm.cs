@@ -21,6 +21,7 @@ namespace SanguoPlugin
 
         private CheckBox _chkFloat;
         private Button _btnResetPos;
+        private Button _btnApplyRecommended;
         private CheckBox _chkHotkey;
         private TextBox _txtHotkey;
         private CheckBox _chkQuickCompose;
@@ -30,10 +31,15 @@ namespace SanguoPlugin
         private Button _btnClearCustomApps;
         private CheckBox _chkAutoStart;
 
+        private ComboBox _cmbPreset;
+        private bool _suppressPresetEvent;
         private TextBox _txtApiUrl;
         private TextBox _txtApiKey;
         private Button _btnToggleKey;
         private TextBox _txtModel;
+        private Button _btnProbe;
+        private Button _btnImportCfg;
+        private Button _btnExportCfg;
         private Button _btnSave;
         private Label _lblStatus;
 
@@ -42,6 +48,7 @@ namespace SanguoPlugin
         private int _pendingQuickMods;
         private int _pendingQuickKey;
         private CancellationTokenSource _testCts;
+        private CancellationTokenSource _probeCts;
 
         public bool AllowClose { get; set; }
 
@@ -71,8 +78,8 @@ namespace SanguoPlugin
             Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular);
             BackColor = Color.FromArgb(250, 246, 238);
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, 740);
-            MinimumSize = new Size(520, 620);
+            ClientSize = new Size(580, 820);
+            MinimumSize = new Size(540, 640);
 
             BuildLayout();
             LoadConfigIntoUi();
@@ -298,6 +305,15 @@ namespace SanguoPlugin
             compGrid.Controls.Add(_chkAutoStart, 0, 6);
             compGrid.SetColumnSpan(_chkAutoStart, 2);
 
+            _btnApplyRecommended = new Button();
+            _btnApplyRecommended.Text = "一键应用推荐设置";
+            _btnApplyRecommended.Width = 148;
+            _btnApplyRecommended.Height = 29;
+            _btnApplyRecommended.Margin = new Padding(2, 8, 2, 2);
+            _btnApplyRecommended.Click += OnApplyRecommendedClick;
+            compGrid.Controls.Add(_btnApplyRecommended, 0, 7);
+            compGrid.SetColumnSpan(_btnApplyRecommended, 2);
+
             grpCompanion.Controls.Add(compGrid);
             main.Controls.Add(grpCompanion);
 
@@ -310,13 +326,27 @@ namespace SanguoPlugin
             apiGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108F));
             apiGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
-            apiGrid.Controls.Add(CreateRowLabel("API 接口地址："), 0, 0);
+            apiGrid.Controls.Add(CreateRowLabel("服务商预设："), 0, 0);
+            _cmbPreset = new ComboBox();
+            _cmbPreset.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cmbPreset.Dock = DockStyle.Fill;
+            _cmbPreset.Margin = new Padding(3, 4, 3, 6);
+            _cmbPreset.Items.Add("自定义（保持当前）");
+            for (int i = 0; i < ConfigTransfer.ApiPresets.Length; i++)
+            {
+                _cmbPreset.Items.Add(ConfigTransfer.ApiPresets[i]);
+            }
+            _cmbPreset.SelectedIndex = 0;
+            _cmbPreset.SelectedIndexChanged += OnPresetChanged;
+            apiGrid.Controls.Add(_cmbPreset, 1, 0);
+
+            apiGrid.Controls.Add(CreateRowLabel("API 接口地址："), 0, 1);
             _txtApiUrl = new TextBox();
             _txtApiUrl.Dock = DockStyle.Fill;
             _txtApiUrl.Margin = new Padding(3, 4, 3, 6);
-            apiGrid.Controls.Add(_txtApiUrl, 1, 0);
+            apiGrid.Controls.Add(_txtApiUrl, 1, 1);
 
-            apiGrid.Controls.Add(CreateRowLabel("API Key："), 0, 1);
+            apiGrid.Controls.Add(CreateRowLabel("API Key："), 0, 2);
             Panel keyPanel = new Panel();
             keyPanel.Dock = DockStyle.Fill;
             keyPanel.Height = 28;
@@ -338,22 +368,53 @@ namespace SanguoPlugin
 
             keyPanel.Controls.Add(_txtApiKey);
             keyPanel.Controls.Add(_btnToggleKey);
-            apiGrid.Controls.Add(keyPanel, 1, 1);
+            apiGrid.Controls.Add(keyPanel, 1, 2);
 
-            apiGrid.Controls.Add(CreateRowLabel("模型名称："), 0, 2);
+            apiGrid.Controls.Add(CreateRowLabel("模型名称："), 0, 3);
             _txtModel = new TextBox();
             _txtModel.Dock = DockStyle.Fill;
             _txtModel.Margin = new Padding(3, 4, 3, 4);
-            apiGrid.Controls.Add(_txtModel, 1, 2);
+            apiGrid.Controls.Add(_txtModel, 1, 3);
+
+            FlowLayoutPanel apiActionRow = new FlowLayoutPanel();
+            apiActionRow.AutoSize = true;
+            apiActionRow.WrapContents = true;
+            apiActionRow.Margin = new Padding(2, 6, 2, 4);
+
+            _btnProbe = new Button();
+            _btnProbe.Text = "测试连通性";
+            _btnProbe.Width = 104;
+            _btnProbe.Height = 28;
+            _btnProbe.Click += OnProbeClick;
+
+            _btnImportCfg = new Button();
+            _btnImportCfg.Text = "导入配置";
+            _btnImportCfg.Width = 92;
+            _btnImportCfg.Height = 28;
+            _btnImportCfg.Margin = new Padding(8, 0, 0, 0);
+            _btnImportCfg.Click += OnImportConfigClick;
+
+            _btnExportCfg = new Button();
+            _btnExportCfg.Text = "导出配置";
+            _btnExportCfg.Width = 92;
+            _btnExportCfg.Height = 28;
+            _btnExportCfg.Margin = new Padding(8, 0, 0, 0);
+            _btnExportCfg.Click += OnExportConfigClick;
+
+            apiActionRow.Controls.Add(_btnProbe);
+            apiActionRow.Controls.Add(_btnImportCfg);
+            apiActionRow.Controls.Add(_btnExportCfg);
+            apiGrid.Controls.Add(apiActionRow, 0, 4);
+            apiGrid.SetColumnSpan(apiActionRow, 2);
 
             Label lblHint = new Label();
-            lblHint.Text = "默认使用 DeepSeek 官方 deepseek-flash（旧版 deepseek-chat 会自动迁移）。Key 仅保存在本机配置文件，不经过任何中转服务器。";
+            lblHint.Text = "选预设可保留已有 Key；支持与安卓端互导 SANGUO1: 配置串。默认使用 DeepSeek 官方 deepseek-flash（旧版 deepseek-chat 会自动迁移），Key 仅保存在本机配置文件。";
             lblHint.ForeColor = Color.FromArgb(110, 88, 72);
             lblHint.Font = new Font("Microsoft YaHei UI", 8.2F, FontStyle.Regular);
             lblHint.AutoSize = true;
-            lblHint.MaximumSize = new Size(490, 0);
+            lblHint.MaximumSize = new Size(510, 0);
             lblHint.Margin = new Padding(2, 6, 2, 2);
-            apiGrid.Controls.Add(lblHint, 0, 3);
+            apiGrid.Controls.Add(lblHint, 0, 5);
             apiGrid.SetColumnSpan(lblHint, 2);
 
             grpApi.Controls.Add(apiGrid);
@@ -441,6 +502,228 @@ namespace SanguoPlugin
             _chkPauseFullscreenGame.Checked = _config.PauseInFullscreenGame;
             UpdateCustomAppsLabel();
             _chkAutoStart.Checked = _config.AutoStart;
+            SyncPresetSelectionFromFields();
+        }
+
+        private void SyncPresetSelectionFromFields()
+        {
+            if (_cmbPreset == null) return;
+            _suppressPresetEvent = true;
+            try
+            {
+                string curUrl = (_txtApiUrl.Text ?? string.Empty).Trim().TrimEnd('/');
+                string curModel = (_txtModel.Text ?? string.Empty).Trim();
+                int matchIdx = 0;
+                for (int i = 0; i < ConfigTransfer.ApiPresets.Length; i++)
+                {
+                    ApiPreset p = ConfigTransfer.ApiPresets[i];
+                    if (string.Equals(p.ApiUrl.TrimEnd('/'), curUrl, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(p.Model, curModel, StringComparison.Ordinal))
+                    {
+                        matchIdx = i + 1;
+                        break;
+                    }
+                }
+                _cmbPreset.SelectedIndex = matchIdx;
+            }
+            finally
+            {
+                _suppressPresetEvent = false;
+            }
+        }
+
+        private void OnPresetChanged(object sender, EventArgs e)
+        {
+            if (_suppressPresetEvent) return;
+            int idx = _cmbPreset.SelectedIndex;
+            if (idx <= 0 || idx > ConfigTransfer.ApiPresets.Length) return;
+            ApiPreset preset = ConfigTransfer.ApiPresets[idx - 1];
+            _txtApiUrl.Text = preset.ApiUrl;
+            _txtModel.Text = preset.Model;
+            SetStatus("已填入「" + preset.Name + "」预设（已保留现有 API Key），可点「测试连通性」或保存");
+        }
+
+        private void OnApplyRecommendedClick(object sender, EventArgs e)
+        {
+            _chkFloat.Checked = true;
+            _chkHotkey.Checked = true;
+            if (_pendingKey == 0)
+            {
+                _pendingMods = NativeMethods.MOD_ALT;
+                _pendingKey = (int)Keys.Q;
+                _txtHotkey.Text = AppConfig.FormatHotkey(_pendingMods, _pendingKey);
+            }
+            _chkQuickCompose.Checked = true;
+            if (_pendingQuickKey == 0)
+            {
+                _pendingQuickMods = NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT;
+                _pendingQuickKey = (int)Keys.Q;
+                _txtQuickComposeHotkey.Text = AppConfig.FormatHotkey(_pendingQuickMods, _pendingQuickKey);
+            }
+            _chkPauseFullscreenGame.Checked = true;
+            _chkAutoStart.Checked = true;
+            SaveUiToConfig();
+            SetStatus("已一键应用推荐设置并生效（浮钮 + 热键 + 游戏静默 + 开机自启）");
+        }
+
+        private async void OnProbeClick(object sender, EventArgs e)
+        {
+            if (_probeCts != null)
+            {
+                _probeCts.Cancel();
+                return;
+            }
+
+            string url = _txtApiUrl.Text.Trim();
+            if (url.Length == 0) url = AppConfig.DefaultApiUrl;
+            string model = AppConfig.EffectiveModel(url, _txtModel.Text);
+            _txtApiUrl.Text = url;
+            _txtModel.Text = model;
+
+            AppConfig probeCfg = new AppConfig();
+            probeCfg.ApiUrl = url;
+            probeCfg.ApiKey = _txtApiKey.Text.Trim();
+            probeCfg.Model = model;
+
+            _probeCts = new CancellationTokenSource();
+            _btnProbe.Text = "取消检测";
+            SetStatus("正在检测接口连通性…");
+
+            try
+            {
+                ProbeResult result = await SanguoRewriter.ProbeConnectionAsync(probeCfg, _probeCts.Token);
+                SetStatus(result.Message);
+            }
+            catch (OperationCanceledException)
+            {
+                SetStatus("已取消连通性检测");
+            }
+            catch (Exception ex)
+            {
+                SetStatus("检测失败：" + ex.Message);
+            }
+            finally
+            {
+                if (_probeCts != null)
+                {
+                    _probeCts.Dispose();
+                    _probeCts = null;
+                }
+                _btnProbe.Text = "测试连通性";
+            }
+        }
+
+        private void OnExportConfigClick(object sender, EventArgs e)
+        {
+            string url = _txtApiUrl.Text.Trim();
+            if (url.Length == 0) url = AppConfig.DefaultApiUrl;
+            string model = AppConfig.EffectiveModel(url, _txtModel.Text);
+            string key = _txtApiKey.Text.Trim();
+
+            DialogResult choice = MessageBox.Show(
+                this,
+                "是否将 API Key 一并写入导出的配置串？\n\n· 点「是」：完整导出（含 Key，请勿公开分享）\n· 点「否」：仅导出接口地址和模型名（不含 Key）\n· 点「取消」：不导出",
+                "导出双端配置（SANGUO1:）",
+                MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Question);
+
+            if (choice == DialogResult.Cancel) return;
+            bool includeKey = (choice == DialogResult.Yes);
+            string exported = ConfigTransfer.ExportConfig(url, model, key, includeKey);
+            TextReplacer.CopyTextSafe(this, exported);
+            if (includeKey && key.Length > 0)
+            {
+                SetStatus("已复制含 Key 的配置串（SANGUO1:），可直接导入安卓端");
+            }
+            else
+            {
+                SetStatus("已复制不含 Key 的配置串（SANGUO1:），可直接导入安卓端");
+            }
+        }
+
+        private void OnImportConfigClick(object sender, EventArgs e)
+        {
+            string prefill = string.Empty;
+            try
+            {
+                if (Clipboard.ContainsText())
+                {
+                    string clip = (Clipboard.GetText() ?? string.Empty).Trim();
+                    if (clip.StartsWith(ConfigTransfer.Prefix, StringComparison.OrdinalIgnoreCase)
+                        || clip.StartsWith("{", StringComparison.Ordinal))
+                    {
+                        prefill = clip;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "导入双端配置";
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.ClientSize = new Size(460, 200);
+                dlg.Font = Font;
+                dlg.BackColor = BackColor;
+
+                Label lbl = new Label();
+                lbl.Text = "粘贴 SANGUO1:... 配置串或 JSON 配置（支持兼容 config.json）：";
+                lbl.AutoSize = true;
+                lbl.Location = new Point(14, 12);
+                dlg.Controls.Add(lbl);
+
+                TextBox txt = new TextBox();
+                txt.Multiline = true;
+                txt.ScrollBars = ScrollBars.Vertical;
+                txt.Location = new Point(14, 38);
+                txt.Size = new Size(432, 102);
+                txt.Text = prefill;
+                dlg.Controls.Add(txt);
+
+                Button btnOk = CreatePrimaryButton("导入并保存");
+                btnOk.Width = 112;
+                btnOk.Location = new Point(236, 154);
+                btnOk.DialogResult = DialogResult.OK;
+                dlg.Controls.Add(btnOk);
+
+                Button btnCancel = new Button();
+                btnCancel.Text = "取消";
+                btnCancel.Width = 90;
+                btnCancel.Height = 32;
+                btnCancel.Location = new Point(356, 154);
+                btnCancel.DialogResult = DialogResult.Cancel;
+                dlg.Controls.Add(btnCancel);
+
+                dlg.AcceptButton = btnOk;
+                dlg.CancelButton = btnCancel;
+
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                try
+                {
+                    ImportedConfig imported = ConfigTransfer.ImportConfig(txt.Text);
+                    _txtApiUrl.Text = imported.ApiUrl;
+                    _txtModel.Text = imported.Model;
+                    if (imported.HasApiKey && imported.ApiKey != null)
+                    {
+                        _txtApiKey.Text = imported.ApiKey;
+                    }
+                    SaveUiToConfig();
+                    SyncPresetSelectionFromFields();
+                    string keyNote = imported.HasApiKey ? "已同步 API Key" : "未含 Key，已保留本机 Key";
+                    SetStatus("导入成功：" + imported.Model + "（" + keyNote + "）");
+                }
+                catch (Exception ex)
+                {
+                    SetStatus("导入失败：" + ex.Message);
+                    MessageBox.Show(this, ex.Message, "导入失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
         }
 
         private void UpdateCustomAppsLabel()

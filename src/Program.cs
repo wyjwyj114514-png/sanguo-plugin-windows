@@ -1071,6 +1071,235 @@ namespace SanguoPlugin
                 }
             });
 
+            test("ConfigTransfer presets and SANGUO1 / JSON import-export", delegate
+            {
+                AssertEq(7, ConfigTransfer.ApiPresets.Length, "7 shared presets");
+                for (int i = 0; i < ConfigTransfer.ApiPresets.Length; i++)
+                {
+                    ApiPreset p = ConfigTransfer.ApiPresets[i];
+                    AssertTrue(p.ApiUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase), "https preset " + p.Name);
+                    AssertTrue(!string.IsNullOrEmpty(p.Model), "non-empty model " + p.Name);
+                }
+
+                string withKey = ConfigTransfer.ExportConfig("https://api.deepseek.com/chat/completions", "deepseek-chat", "sk-test-123", true);
+                AssertTrue(withKey.StartsWith(ConfigTransfer.Prefix, StringComparison.Ordinal), "SANGUO1 prefix");
+                ImportedConfig parsedWithKey = ConfigTransfer.ImportConfig("```\n" + withKey + "\n```");
+                AssertEq("https://api.deepseek.com/chat/completions", parsedWithKey.ApiUrl, "url roundtrip");
+                AssertEq("deepseek-flash", parsedWithKey.Model, "effectiveModel migrated");
+                AssertTrue(parsedWithKey.HasApiKey, "has key");
+                AssertEq("sk-test-123", parsedWithKey.ApiKey, "key roundtrip");
+
+                string noKey = ConfigTransfer.ExportConfig("https://open.bigmodel.cn/api/paas/v4/chat/completions", "glm-4-flash", "sk-secret", false);
+                ImportedConfig parsedNoKey = ConfigTransfer.ImportConfig(noKey);
+                AssertEq("glm-4-flash", parsedNoKey.Model, "zhipu model");
+                AssertTrue(!parsedNoKey.HasApiKey && parsedNoKey.ApiKey == null, "key excluded");
+
+                ImportedConfig rawWin = ConfigTransfer.ImportConfig("{\"ApiUrl\":\"https://api.openai.com/v1/chat/completions\",\"Model\":\"gpt-4o-mini\",\"ApiKey\":\"sk-win\"}");
+                AssertEq("gpt-4o-mini", rawWin.Model, "win json model");
+                AssertTrue(rawWin.HasApiKey && rawWin.ApiKey == "sk-win", "win json key");
+
+                ImportedConfig rawSnake = ConfigTransfer.ImportConfig("{\"api_url\":\"https://api.moonshot.cn/v1/chat/completions\",\"model\":\"moonshot-v1-8k\",\"api_key\":\"sk-sn\"}");
+                AssertEq("moonshot-v1-8k", rawSnake.Model, "snake json model");
+                AssertTrue(rawSnake.HasApiKey && rawSnake.ApiKey == "sk-sn", "snake json key");
+
+                bool rejected = false;
+                try { ConfigTransfer.ImportConfig("not-a-config"); } catch (ArgumentException) { rejected = true; }
+                AssertTrue(rejected, "invalid config rejected");
+            });
+
+            if (!string.IsNullOrEmpty(androidRewriterPath))
+            {
+                test("ConfigTransfer presets parity with Android ConfigTransfer.kt", delegate
+                {
+                    string transferPath = Path.Combine(Path.GetDirectoryName(androidRewriterPath), "ConfigTransfer.kt");
+                    if (!File.Exists(transferPath))
+                    {
+                        throw new FileNotFoundException("Android ConfigTransfer.kt not found", transferPath);
+                    }
+                    string kt = File.ReadAllText(transferPath, Encoding.UTF8);
+                    AssertTrue(kt.Contains("\"" + ConfigTransfer.Prefix + "\""), "SANGUO1 prefix parity");
+                    for (int i = 0; i < ConfigTransfer.ApiPresets.Length; i++)
+                    {
+                        ApiPreset p = ConfigTransfer.ApiPresets[i];
+                        AssertTrue(kt.Contains("\"" + p.ApiUrl + "\""), "Android missing preset URL " + p.ApiUrl);
+                        AssertTrue(kt.Contains("\"" + p.Model + "\""), "Android missing preset model " + p.Model);
+                    }
+                });
+            }
+
+            test("Expansion: multi-step undo and redo (反悔) with branch discard", delegate
+            {
+                Expansion session = new Expansion();
+                IntPtr owner = new IntPtr(77);
+                IntPtr other = new IntPtr(88);
+                Expansion.Change h1 = session.PrepareAsync(owner, "原句", false, false, CancellationToken.None,
+                    (s, p) => Task.FromResult("第一版。")).GetAwaiter().GetResult();
+                session.Accept(h1);
+                Expansion.Change h2 = session.PrepareAsync(owner, h1.After.Text, false, false, CancellationToken.None,
+                    (s, p) => Task.FromResult("第一版，再添半句以增其势也。")).GetAwaiter().GetResult();
+                session.Accept(h2);
+                Expansion.Change h3 = session.PrepareAsync(owner, h2.After.Text, false, false, CancellationToken.None,
+                    (s, p) => Task.FromResult("第一版，再添半句以增其势也。复补数语，首尾呼应，气势益壮！")).GetAwaiter().GetResult();
+                session.Accept(h3);
+
+                AssertTrue(session.CanUndo(owner) && !session.CanRedo(owner), "at tip");
+                AssertTrue(!session.CanUndo(other) && !session.CanRedo(other), "owner isolation");
+
+                Expansion.Change u1 = session.PrepareAsync(owner, h3.After.Text, true, false, CancellationToken.None, null).GetAwaiter().GetResult();
+                AssertTrue(u1.Undo && !u1.Redo && u1.After == h2.After, "undo 1");
+                session.Accept(u1);
+                AssertTrue(session.CanUndo(owner) && session.CanRedo(owner), "can undo & redo");
+
+                Expansion.Change u2 = session.PrepareAsync(owner, h2.After.Text, true, false, CancellationToken.None, null).GetAwaiter().GetResult();
+                AssertTrue(u2.After == h1.After, "undo 2");
+                session.Accept(u2);
+
+                Expansion.Change u3 = session.PrepareAsync(owner, h1.After.Text, true, false, CancellationToken.None, null).GetAwaiter().GetResult();
+                AssertEq("原句", u3.After.Text, "undo to original");
+                session.Accept(u3);
+                AssertTrue(!session.CanUndo(owner) && session.CanRedo(owner), "at root");
+
+                bool undoBlocked = false;
+                try { session.PrepareAsync(owner, "原句", true, false, CancellationToken.None, null).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException ex) { undoBlocked = ex.Message.Contains("没有可回退的上一版"); }
+                AssertTrue(undoBlocked, "boundary undo blocked");
+
+                Expansion.Change r1 = session.PrepareAsync(owner, "原句", false, true, CancellationToken.None, null).GetAwaiter().GetResult();
+                AssertTrue(r1.Redo && !r1.Undo && r1.After == h1.After, "redo 1");
+                session.Accept(r1);
+                Expansion.Change r2 = session.PrepareAsync(owner, h1.After.Text, false, true, CancellationToken.None, null).GetAwaiter().GetResult();
+                AssertTrue(r2.After == h2.After, "redo 2");
+                session.Accept(r2);
+                Expansion.Change r3 = session.PrepareAsync(owner, h2.After.Text, false, true, CancellationToken.None, null).GetAwaiter().GetResult();
+                AssertTrue(r3.After == h3.After, "redo 3");
+                session.Accept(r3);
+                AssertTrue(session.CanUndo(owner) && !session.CanRedo(owner), "back at tip");
+
+                bool redoBlocked = false;
+                try { session.PrepareAsync(owner, h3.After.Text, false, true, CancellationToken.None, null).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException ex) { redoBlocked = ex.Message.Contains("没有可反悔的版本"); }
+                AssertTrue(redoBlocked, "boundary redo blocked");
+
+                Expansion.Change back = session.PrepareAsync(owner, h3.After.Text, true, false, CancellationToken.None, null).GetAwaiter().GetResult();
+                session.Accept(back);
+                AssertTrue(session.CanRedo(owner), "can redo before branch");
+                Expansion.Change branch = session.PrepareAsync(owner, h2.After.Text, false, false, CancellationToken.None,
+                    (s, p) => Task.FromResult("第一版，另辟新径，辞意迥然不同，颇具金殿论辩之风！")).GetAwaiter().GetResult();
+                session.Accept(branch);
+                AssertTrue(session.CanUndo(owner) && !session.CanRedo(owner), "branch discards redo tail");
+            });
+
+            test("ProbeConnectionAsync loopback (200 / 401 / 404 / validation)", delegate
+            {
+                AppConfig badUrl = new AppConfig();
+                badUrl.ApiUrl = "ftp://invalid.local/chat";
+                badUrl.ApiKey = "sk-test";
+                ProbeResult badUrlRes = SanguoRewriter.ProbeConnectionAsync(badUrl, CancellationToken.None).GetAwaiter().GetResult();
+                AssertTrue(!badUrlRes.Ok && badUrlRes.Message.Contains("http"), "bad url rejected");
+
+                AppConfig noKey = new AppConfig();
+                noKey.ApiUrl = "https://api.deepseek.com/chat/completions";
+                noKey.ApiKey = "   ";
+                ProbeResult noKeyRes = SanguoRewriter.ProbeConnectionAsync(noKey, CancellationToken.None).GetAwaiter().GetResult();
+                AssertTrue(!noKeyRes.Ok && noKeyRes.Message.Contains("API Key"), "empty key rejected");
+
+                System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                string endpoint = "http://127.0.0.1:" + port + "/v1/chat/completions";
+                int status = 200;
+                string reason = "OK";
+                string respBody = "{\"choices\":[{\"message\":{\"content\":\"通\"}}]}";
+                string lastReqBody = string.Empty;
+
+                CancellationTokenSource srvCts = new CancellationTokenSource();
+                Task srvTask = Task.Run(async delegate
+                {
+                    while (!srvCts.IsCancellationRequested)
+                    {
+                        System.Net.Sockets.TcpClient client;
+                        try { client = await listener.AcceptTcpClientAsync(); }
+                        catch { break; }
+                        using (client)
+                        using (System.Net.Sockets.NetworkStream ns = client.GetStream())
+                        {
+                            MemoryStream hdr = new MemoryStream();
+                            byte[] one = new byte[1];
+                            int matched = 0;
+                            while (await ns.ReadAsync(one, 0, 1) == 1)
+                            {
+                                hdr.WriteByte(one[0]);
+                                byte b = one[0];
+                                if ((matched == 0 || matched == 2) && b == '\r') matched++;
+                                else if ((matched == 1 || matched == 3) && b == '\n') matched++;
+                                else matched = (b == '\r') ? 1 : 0;
+                                if (matched == 4) break;
+                            }
+                            string hdrText = Encoding.ASCII.GetString(hdr.ToArray());
+                            int cl = 0;
+                            string[] lines = hdrText.Split(new string[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
+                            for (int i = 1; i < lines.Length; i++)
+                            {
+                                int colon = lines[i].IndexOf(':');
+                                if (colon > 0 && string.Equals(lines[i].Substring(0, colon).Trim(), "Content-Length", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    int.TryParse(lines[i].Substring(colon + 1).Trim(), out cl);
+                                }
+                            }
+                            if (cl > 0)
+                            {
+                                byte[] buf = new byte[cl];
+                                int off = 0;
+                                while (off < cl)
+                                {
+                                    int r = await ns.ReadAsync(buf, off, cl - off);
+                                    if (r <= 0) break;
+                                    off += r;
+                                }
+                                lastReqBody = Encoding.UTF8.GetString(buf, 0, off);
+                            }
+                            byte[] bodyBytes = Encoding.UTF8.GetBytes(respBody);
+                            string head = "HTTP/1.1 " + status + " " + reason + "\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + bodyBytes.Length + "\r\nConnection: close\r\n\r\n";
+                            byte[] headBytes = Encoding.ASCII.GetBytes(head);
+                            await ns.WriteAsync(headBytes, 0, headBytes.Length);
+                            await ns.WriteAsync(bodyBytes, 0, bodyBytes.Length);
+                            await ns.FlushAsync();
+                        }
+                    }
+                });
+
+                try
+                {
+                    AppConfig cfg = new AppConfig();
+                    cfg.ApiUrl = endpoint;
+                    cfg.ApiKey = "sk-loop";
+                    cfg.Model = "probe-model";
+
+                    ProbeResult ok = SanguoRewriter.ProbeConnectionAsync(cfg, CancellationToken.None).GetAwaiter().GetResult();
+                    AssertTrue(ok.Ok && ok.Message.Contains("连通正常") && ok.ReplyPreview == "通", "probe 200 ok");
+                    AssertTrue(lastReqBody.Contains("\"max_tokens\":16"), "probe sets max_tokens 16");
+
+                    status = 401;
+                    reason = "Unauthorized";
+                    respBody = "{\"error\":{\"message\":\"invalid key\"}}";
+                    ProbeResult r401 = SanguoRewriter.ProbeConnectionAsync(cfg, CancellationToken.None).GetAwaiter().GetResult();
+                    AssertTrue(!r401.Ok && r401.Message.Contains("401") && r401.Message.Contains("无效"), "probe 401 diag");
+
+                    status = 404;
+                    reason = "Not Found";
+                    respBody = "{\"error\":{\"message\":\"model not found\"}}";
+                    ProbeResult r404 = SanguoRewriter.ProbeConnectionAsync(cfg, CancellationToken.None).GetAwaiter().GetResult();
+                    AssertTrue(!r404.Ok && r404.Message.Contains("404") && r404.Message.Contains("/chat/completions"), "probe 404 diag");
+                }
+                finally
+                {
+                    srvCts.Cancel();
+                    listener.Stop();
+                    try { srvTask.Wait(1000); } catch { }
+                    srvCts.Dispose();
+                }
+            });
+
             report.AppendLine(string.Format("Summary: {0} passed, {1} failed", passed, failures.Count));
             try
             {
@@ -1282,6 +1511,7 @@ namespace SanguoPlugin
             GC.KeepAlive(_floatingBtn.Handle);
             _floatingBtn.RewriteOrCancelRequested += delegate { TriggerRewriteOrCancel("float"); };
             _floatingBtn.UndoRequested += delegate { TriggerRewriteOrCancel("undo"); };
+            _floatingBtn.RedoRequested += delegate { TriggerRewriteOrCancel("redo"); };
             _floatingBtn.OpenSettingsRequested += delegate { ShowSettingsWindow(); };
             _floatingBtn.HideFloatingRequested += delegate
             {
@@ -1629,7 +1859,10 @@ namespace SanguoPlugin
                 return;
             }
 
-            if (string.IsNullOrEmpty(_config.ApiKey))
+            bool isUndo = string.Equals(source, "undo", StringComparison.Ordinal);
+            bool isRedo = string.Equals(source, "redo", StringComparison.Ordinal);
+
+            if (!isUndo && !isRedo && string.IsNullOrEmpty(_config.ApiKey))
             {
                 ShowToast("请先填写并保存 API Key");
                 ShowSettingsWindow();
@@ -1650,14 +1883,14 @@ namespace SanguoPlugin
             if (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.Visible && _settingsForm.IsHandleCreated
                 && fg == _settingsForm.Handle && _settingsForm.DraftTextBox.Focused)
             {
-                await RewriteOwnDraftBoxAsync(source == "undo");
+                await RewriteOwnDraftBoxAsync(isUndo, isRedo);
                 return;
             }
 
             if (_currentTarget != null && _currentTarget.IsOwnDraftBox && _settingsForm != null && !_settingsForm.IsDisposed
                 && _settingsForm.DraftTextBox.Focused)
             {
-                await RewriteOwnDraftBoxAsync(source == "undo");
+                await RewriteOwnDraftBoxAsync(isUndo, isRedo);
                 return;
             }
 
@@ -1685,7 +1918,7 @@ namespace SanguoPlugin
                     _config,
                     _uiInvoker,
                     _activeCts.Token,
-                    delegate(string msg) { ShowToast(msg); }, source == "undo");
+                    delegate(string msg) { ShowToast(msg); }, isUndo, isRedo, null);
             }
             catch (OperationCanceledException)
             {
@@ -1709,7 +1942,7 @@ namespace SanguoPlugin
 
         private readonly Expansion _draftSession = new Expansion();
 
-        private async Task RewriteOwnDraftBoxAsync(bool undo)
+        private async Task RewriteOwnDraftBoxAsync(bool undo, bool redo)
         {
             if (_settingsForm == null || _settingsForm.IsDisposed) return;
             TextBox tb = _settingsForm.DraftTextBox;
@@ -1729,7 +1962,7 @@ namespace SanguoPlugin
             {
                 string snapshot = tb.Text;
                 int from = tb.SelectionStart, count = tb.SelectionLength;
-                Expansion.Change change = await _draftSession.PrepareAsync(_config, tb.Handle, trimmed, undo, _activeCts.Token);
+                Expansion.Change change = await _draftSession.PrepareAsync(_config, tb.Handle, trimmed, undo, redo, _activeCts.Token);
                 _activeCts.Token.ThrowIfCancellationRequested();
                 if (tb.Text != snapshot || (hasSel && (from != tb.SelectionStart || count != tb.SelectionLength)))
                 {
@@ -1747,7 +1980,7 @@ namespace SanguoPlugin
                     tb.SelectionStart = tb.Text.Length;
                 }
                 _draftSession.Accept(change);
-                ShowToast(undo ? "已回退上一版" : "第" + change.After.Round + "轮 · " + rewritten.Length + "字");
+                ShowToast(undo ? "已回退上一版" : (redo ? "已反悔恢复（第" + change.After.Round + "轮）" : "第" + change.After.Round + "轮 · " + rewritten.Length + "字"));
             }
             catch (OperationCanceledException)
             {

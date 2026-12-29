@@ -47,7 +47,19 @@ namespace SanguoPlugin
             Action<string> notify,
             bool undo = false)
         {
-            return ExecuteUniversalReplaceAsync(targetHwnd, cfg, staOwner, ct, notify, undo, null);
+            return ExecuteUniversalReplaceAsync(targetHwnd, cfg, staOwner, ct, notify, undo, false, null);
+        }
+
+        public static Task<string> ExecuteUniversalReplaceAsync(
+            IntPtr targetHwnd,
+            AppConfig cfg,
+            Control staOwner,
+            CancellationToken ct,
+            Action<string> notify,
+            bool undo,
+            string processName)
+        {
+            return ExecuteUniversalReplaceAsync(targetHwnd, cfg, staOwner, ct, notify, undo, false, processName);
         }
 
         public static async Task<string> ExecuteUniversalReplaceAsync(
@@ -57,6 +69,7 @@ namespace SanguoPlugin
             CancellationToken ct,
             Action<string> notify,
             bool undo,
+            bool redo,
             string processName)
         {
             if (targetHwnd == IntPtr.Zero)
@@ -237,7 +250,7 @@ namespace SanguoPlugin
                 Notify(notify, "文字过长（" + trimmed.Length + "字，上限" + MaxAutoReplaceChars + "字），已跳过防误触");
                 return null;
             }
-            Expansion.Change change = await Session.PrepareAsync(cfg, targetHwnd, trimmed, undo, ct).ConfigureAwait(false);
+            Expansion.Change change = await Session.PrepareAsync(cfg, targetHwnd, trimmed, undo, redo, ct).ConfigureAwait(false);
             string rewritten = change.After.Text.Replace("\n", "\r\n");
             ct.ThrowIfCancellationRequested();
 
@@ -322,7 +335,7 @@ namespace SanguoPlugin
                 }
                 else
                 {
-                    Notify(notify, undo ? "已回退上一版" : "第" + change.After.Round + "轮 · " + rewritten.Length + "字（未发送）");
+                    Notify(notify, undo ? "已回退上一版" : (redo ? "已反悔恢复（第" + change.After.Round + "轮）" : "第" + change.After.Round + "轮 · " + rewritten.Length + "字（未发送）"));
                     if (snap2 != null)
                     {
                         ScheduleClipboardRestore(staOwner, snap2, pasteSequence);
