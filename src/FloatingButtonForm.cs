@@ -76,6 +76,37 @@ namespace SanguoPlugin
         public event EventHandler ExitRequested;
         public event Action<double> HorizontalPositionDragged;
 
+        public IntPtr MenuTargetHwnd { get; private set; }
+
+        public void ClearMenuTarget()
+        {
+            MenuTargetHwnd = IntPtr.Zero;
+        }
+
+        private void ShowContextMenuAt(Point screenPos)
+        {
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            if (fg != IntPtr.Zero && fg != Handle && (!_menu.IsHandleCreated || fg != _menu.Handle))
+            {
+                MenuTargetHwnd = fg;
+            }
+            _menu.Show(screenPos);
+        }
+
+        private void DispatchAfterMenuClose(EventHandler handler)
+        {
+            _menu.Close();
+            if (handler == null) return;
+            if (IsHandleCreated && !IsDisposed)
+            {
+                BeginInvoke(new Action(delegate { handler(this, EventArgs.Empty); }));
+            }
+            else
+            {
+                handler(this, EventArgs.Empty);
+            }
+        }
+
         public FloatingButtonForm() : this(0f)
         {
         }
@@ -122,7 +153,7 @@ namespace SanguoPlugin
                     _longPressOpened = true;
                     Cursor = Cursors.Hand;
                     Render();
-                    _menu.Show(this, new Point(0, Height));
+                    ShowContextMenuAt(PointToScreen(new Point(0, Height)));
                 }
             };
 
@@ -146,13 +177,11 @@ namespace SanguoPlugin
 
             ToolStripMenuItem undoItem = NewItem("回退上一版", "Shift+单击", delegate
             {
-                EventHandler undo = UndoRequested;
-                if (undo != null) undo(this, EventArgs.Empty);
+                DispatchAfterMenuClose(UndoRequested);
             });
             ToolStripMenuItem redoItem = NewItem("反悔（恢复改写）", "Ctrl+Shift+单击", delegate
             {
-                EventHandler redo = RedoRequested;
-                if (redo != null) redo(this, EventArgs.Empty);
+                DispatchAfterMenuClose(RedoRequested);
             });
             ToolStripMenuItem openItem = NewItem("打开配置与测试", null, delegate
             {
@@ -400,7 +429,7 @@ namespace SanguoPlugin
             }
             else if (e.Button == MouseButtons.Right)
             {
-                _menu.Show(Cursor.Position);
+                ShowContextMenuAt(Cursor.Position);
             }
         }
 

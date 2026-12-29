@@ -214,6 +214,23 @@ namespace SanguoPlugin
         public static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentProcessId();
+
+        public static bool IsOwnProcessWindow(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero) return false;
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            return pid != 0 && pid == GetCurrentProcessId();
+        }
+
+        [DllImport("user32.dll")]
         public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         [DllImport("user32.dll")]

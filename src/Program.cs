@@ -1189,6 +1189,25 @@ namespace SanguoPlugin
                 AssertTrue(session.CanUndo(owner) && !session.CanRedo(owner), "branch discards redo tail");
             });
 
+            test("ResolveExternalTargetHwnd prefers live external fg, falls back from menu to saved target", delegate
+            {
+                IntPtr menuH = new IntPtr(10);
+                IntPtr extLive = new IntPtr(20);
+                IntPtr menuSaved = new IntPtr(30);
+                IntPtr tracked = new IntPtr(40);
+                IntPtr lastExt = new IntPtr(50);
+                Func<IntPtr, bool> valid = delegate(IntPtr h)
+                {
+                    return h == extLive || h == menuSaved || h == tracked || h == lastExt;
+                };
+                AssertEq(extLive, ResolveExternalTargetHwnd(extLive, menuSaved, tracked, lastExt, valid), "live external wins");
+                AssertEq(menuSaved, ResolveExternalTargetHwnd(menuH, menuSaved, tracked, lastExt, valid), "menu fg falls back to menuTarget");
+                AssertEq(tracked, ResolveExternalTargetHwnd(menuH, IntPtr.Zero, tracked, lastExt, valid), "missing menuTarget falls back to tracked");
+                AssertEq(tracked, ResolveExternalTargetHwnd(menuH, new IntPtr(99), tracked, lastExt, valid), "stale menuTarget skipped");
+                AssertEq(lastExt, ResolveExternalTargetHwnd(menuH, IntPtr.Zero, IntPtr.Zero, lastExt, valid), "falls back to lastExternalTarget");
+                AssertEq(IntPtr.Zero, ResolveExternalTargetHwnd(menuH, IntPtr.Zero, IntPtr.Zero, new IntPtr(99), valid), "all invalid returns zero");
+            });
+
             test("ProbeConnectionAsync loopback (200 / 401 / 404 / validation)", delegate
             {
                 AppConfig badUrl = new AppConfig();
@@ -1397,6 +1416,25 @@ namespace SanguoPlugin
             return failures == 0 ? 0 : 1;
         }
 
+        internal static IntPtr ResolveExternalTargetHwnd(
+            IntPtr currentFg,
+            IntPtr menuTarget,
+            IntPtr trackedTarget,
+            IntPtr lastExternalTarget,
+            Func<IntPtr, bool> isValidExternal)
+        {
+            if (isValidExternal == null) return IntPtr.Zero;
+            IntPtr[] candidates = new IntPtr[] { currentFg, menuTarget, trackedTarget, lastExternalTarget };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (candidates[i] != IntPtr.Zero && isValidExternal(candidates[i]))
+                {
+                    return candidates[i];
+                }
+            }
+            return IntPtr.Zero;
+        }
+
         private static void WriteUtf8Stdout(string text)
         {
             try
@@ -1483,6 +1521,8 @@ namespace SanguoPlugin
         private QuickComposeForm _quickComposeForm;
 
         private TrackedTarget _currentTarget;
+        private IntPtr _lastExternalTargetHwnd;
+        private bool _lastTargetWasOwnDraft;
         private CancellationTokenSource _activeCts;
         private bool _hotkeyRegistered;
         private bool _quickComposeHotkeyRegistered;
@@ -1765,6 +1805,18 @@ namespace SanguoPlugin
                 {
                     if (_disposed) return;
                     _currentTarget = target;
+                    if (target != null && target.Visible && target.ForegroundHwnd != IntPtr.Zero)
+                    {
+                        if (target.IsOwnDraftBox)
+                        {
+                            _lastTargetWasOwnDraft = true;
+                        }
+                        else if (!NativeMethods.IsOwnProcessWindow(target.ForegroundHwnd))
+                        {
+                            _lastExternalTargetHwnd = target.ForegroundHwnd;
+                            _lastTargetWasOwnDraft = false;
+                        }
+                    }
                     UpdateOwnHandles();
 
                     if (!_config.ShowFloatingButton)
@@ -1869,30 +1921,67 @@ namespace SanguoPlugin
                 return;
             }
 
+            IntPtr menuTarget = _floatingBtn.MenuTargetHwnd;
+            _floatingBtn.ClearMenuTarget();
             IntPtr fg = NativeMethods.GetForegroundWindow();
-            if (fg == IntPtr.Zero)
+
+            bool ownSettingsOpen = _settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.Visible && _settingsForm.IsHandleCreated;
+            bool isOwnDraft = ownSettingsOpen && (
+                (fg == _settingsForm.Handle && _settingsForm.DraftTextBox.Focused)
+                || (_currentTarget != null && _currentTarget.IsOwnDraftBox && _settingsForm.DraftTextBox.Focused)
+                || ((isUndo || isRedo) && (menuTarget == _settingsForm.Handle
+                    || (_lastTargetWasOwnDraft && NativeMethods.IsOwnProcessWindow(fg)))));
+
+            if (isOwnDraft)
+            {
+                DiagLog.Write("trigger src=" + source + " route=own-draft");
+                if (!_settingsForm.DraftTextBox.Focused)
+                {
+                    _settingsForm.Activate();
+                    _settingsForm.DraftTextBox.Focus();
+                    await Task.Delay(30);
+                }
+                await RewriteOwnDraftBoxAsync(isUndo, isRedo);
+                return;
+            }
+
+            Func<IntPtr, bool> isValidExternal = delegate(IntPtr h)
+            {
+                return h != IntPtr.Zero
+                    && NativeMethods.IsWindow(h)
+                    && NativeMethods.IsWindowVisible(h)
+                    && !NativeMethods.IsOwnProcessWindow(h);
+            };
+            IntPtr trackedHwnd = _currentTarget != null ? _currentTarget.ForegroundHwnd : IntPtr.Zero;
+            IntPtr target = Program.ResolveExternalTargetHwnd(fg, menuTarget, trackedHwnd, _lastExternalTargetHwnd, isValidExternal);
+            if (target == IntPtr.Zero)
             {
                 DiagLog.Write("trigger src=" + source + " abort=no-fg");
+                ShowToast("未找到目标输入框，请先点击聊天窗口");
                 return;
+            }
+
+            if (fg != target)
+            {
+                NativeMethods.SetForegroundWindow(target);
+                for (int i = 0; i < 16; i++)
+                {
+                    if (NativeMethods.GetForegroundWindow() == target) break;
+                    await Task.Delay(15);
+                }
+                uint targetPid;
+                NativeMethods.GetWindowThreadProcessId(target, out targetPid);
+                string targetProc = EditorTracker.GetProcessNameCached(targetPid);
+                bool slowQt = string.Equals(targetProc, "Weixin", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(targetProc, "WeChat", StringComparison.OrdinalIgnoreCase);
+                await Task.Delay(slowQt ? 110 : 45);
+                DiagLog.Write("restore-fg src=" + source + " cls=" + NativeMethods.GetWindowClassName(target)
+                    + " ok=" + (NativeMethods.GetForegroundWindow() == target ? "1" : "0"));
+                fg = target;
             }
 
             string fgCls = NativeMethods.GetWindowClassName(fg);
             DiagLog.Write("trigger src=" + source + " fgCls=" + fgCls);
-
-            // Fast path: inside our own SettingsForm draft box.
-            if (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.Visible && _settingsForm.IsHandleCreated
-                && fg == _settingsForm.Handle && _settingsForm.DraftTextBox.Focused)
-            {
-                await RewriteOwnDraftBoxAsync(isUndo, isRedo);
-                return;
-            }
-
-            if (_currentTarget != null && _currentTarget.IsOwnDraftBox && _settingsForm != null && !_settingsForm.IsDisposed
-                && _settingsForm.DraftTextBox.Focused)
-            {
-                await RewriteOwnDraftBoxAsync(isUndo, isRedo);
-                return;
-            }
 
             // Zero-injection game guard: never call SendInput on games; open standalone QuickCompose bar instead.
             if (EditorTracker.IsForegroundGameBlocked(fg, _config.PauseInFullscreenGame))
